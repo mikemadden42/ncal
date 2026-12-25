@@ -1,69 +1,125 @@
-//! Layout of months and years.
-//!
-//! `ncal` shows one weekday per line, `cal` one week per line.
+//! Layout of consecutive months.
+
+use std::io::{self, Write};
+use std::iter;
 
 use crate::calendar::{week, weekday};
 use crate::locale::{self, Text};
 use crate::reform::Reform;
+use crate::terminal::Highlighter;
 
-/// What to put into the cells, whatever the layout.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// One line per week, from Sunday.
+    Cal,
+    /// One line per weekday, from Monday.
+    Ncal,
+}
+
+#[derive(Clone, Debug)]
 pub struct Style {
+    pub layout: Layout,
     pub reform: Reform,
     /// Number days from January 1st rather than from the first of the month.
     pub day_of_year: bool,
+    /// Show week numbers (`Ncal` only).
+    pub weeks: bool,
+    /// The day number to highlight, and how to do it.
+    pub highlight: Option<(i32, Highlighter)>,
 }
 
 impl Style {
-    /// Width of a day, including the leading blanks.
-    fn cell_width(self) -> usize {
+    /// Width of a day, including at least one leading blank.
+    fn cell_width(&self) -> usize {
         if self.day_of_year { 4 } else { 3 }
     }
 
-    fn cell(self, n: i32) -> String {
+    fn cell(&self, n: i32) -> String {
         format!("{n:>width$}", width = self.cell_width())
     }
 
-    fn blank(self) -> String {
+    fn blank(&self) -> String {
         " ".repeat(self.cell_width())
+    }
+
+    fn months_per_row(&self) -> usize {
+        match (self.layout, self.day_of_year) {
+            (Layout::Cal, true) => 2,
+            (Layout::Cal, false) | (Layout::Ncal, true) => 3,
+            (Layout::Ncal, false) => 4,
+        }
+    }
+
+    /// Width of a month, excluding the gap between months.
+    fn month_width(&self) -> usize {
+        match self.layout {
+            // Seven days; the first one has no leading blank.
+            Layout::Cal => 7 * self.cell_width() - 1,
+            // Up to six weeks.
+            Layout::Ncal => 6 * self.cell_width(),
+        }
+    }
+}
+
+/// A month of a year, as the number of months since January of year zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MonthIndex(pub i32);
+
+impl MonthIndex {
+    pub const fn new(y: i32, m: i32) -> Self {
+        MonthIndex(y * 12 + m - 1)
+    }
+
+    fn year(self) -> i32 {
+        self.0 / 12
+    }
+
+    fn month(self) -> i32 {
+        self.0 % 12 + 1
     }
 }
 
 /// The days of a month as day numbers, `first..end`.
-struct Month {
-    style: Style,
+struct Month<'a> {
+    style: &'a Style,
     jan1: i32,
     first: i32,
     end: i32,
 }
 
-impl Month {
-    fn new(y: i32, m: i32, style: Style) -> Self {
-        let start = |y, m| style.reform.first_of_month(y, m);
+impl<'a> Month<'a> {
+    fn new(index: MonthIndex, style: &'a Style) -> Self {
+        let start = |i: MonthIndex| style.reform.first_of_month(i.year(), i.month());
         Month {
             style,
-            jan1: start(y, 1),
-            first: start(y, m),
-            end: if m == 12 {
-                start(y + 1, 1)
-            } else {
-                start(y, m + 1)
-            },
+            jan1: start(MonthIndex::new(index.year(), 1)),
+            first: start(index),
+            end: start(MonthIndex(index.0 + 1)),
         }
     }
 
     /// The cells of some days, blank for those before the month.
-    fn cells(&self, days: impl Iterator<Item = i32>) -> String {
-        days.map(|nd| {
-            if nd < self.first {
+    fn cells(&self, days: impl Iterator<Item = i32>) -> Text {
+        let mut line = Text::default();
+        for nd in days {
+            let cell = if nd < self.first {
                 self.style.blank()
             } else if self.style.day_of_year {
                 self.style.cell(nd - self.jan1 + 1)
             } else {
                 self.style.cell(self.style.reform.to_date(nd).d)
+            };
+            line.width += cell.len();
+            match &self.style.highlight {
+                Some((day, highlighter)) if *day == nd && nd >= self.first => {
+                    // Keep the separating blank as it is.
+                    line.bytes.push(b' ');
+                    line.bytes.extend(highlighter.apply(&cell[1..]));
+                }
+                _ => line.bytes.extend(cell.bytes()),
             }
-        })
-        .collect()
+        }
+        line
     }
 
     /// The Monday on or before the first of the month.
@@ -71,13 +127,13 @@ impl Month {
         self.first - weekday(self.first)
     }
 
-    /// Lines for `ncal`: one per weekday, from Monday.
-    fn weekday_lines(&self) -> [String; 7] {
-        std::array::from_fn(|i| self.cells((self.first_monday() + i as i32..self.end).step_by(7)))
+    /// The days of a weekday, from 0 (Monday), for `ncal`.
+    fn weekday_line(&self, wd: i32) -> Text {
+        self.cells((self.first_monday() + wd..self.end).step_by(7))
     }
 
-    /// The line of week numbers for `ncal -w`, blank for Julian weeks.
-    fn week_numbers(&self) -> String {
+    /// The week numbers for `ncal`, blank for Julian weeks.
+    fn week_numbers(&self) -> Text {
         (self.first_monday()..self.end)
             .step_by(7)
             .map(|monday| {
@@ -87,165 +143,173 @@ impl Month {
                     self.style.cell(week(monday))
                 }
             })
-            .collect()
+            .collect::<String>()
+            .into()
     }
 
-    /// Lines for `cal`: one per week, from Sunday, and always six.
-    fn week_lines(&self) -> [String; 6] {
+    /// The days of a week, counted from 0, for `cal`.
+    fn week_line(&self, i: i32) -> Text {
         let first_sunday = self.first - (weekday(self.first) + 1) % 7;
-        std::array::from_fn(|i| {
-            let sunday = first_sunday + 7 * i as i32;
-            let mut line = self.cells(sunday..self.end.min(sunday + 7));
+        let sunday = first_sunday + 7 * i;
+        let mut line = self.cells(sunday..self.end.min(sunday + 7));
+        if !line.bytes.is_empty() {
             // The first column has no separating blank.
-            line.drain(..line.len().min(1));
-            line
-        })
+            line.bytes.remove(0);
+            line.width -= 1;
+        }
+        line
     }
 }
 
-fn blanks(n: usize) -> impl Iterator<Item = u8> {
-    std::iter::repeat_n(b' ', n)
-}
-
-/// Append text, padded on the right to `width` columns.
-fn left(out: &mut Vec<u8>, text: &Text, width: usize) {
-    out.extend(&text.bytes);
-    out.extend(blanks(width.saturating_sub(text.width)));
-}
-
-/// Append text centered in `width` columns, without padding on the right.
-/// Returns the number of columns left over there.
-fn center(out: &mut Vec<u8>, text: &Text, width: usize) -> usize {
-    let space = width.saturating_sub(text.width);
-    out.extend(blanks(space / 2));
-    out.extend(&text.bytes);
-    space - space / 2
-}
-
-/// One month for `ncal`.
-pub fn ncal_month(y: i32, m: i32, style: Style, weeks: bool) -> Vec<u8> {
-    let month = Month::new(y, m, style);
-    let mut out = b"    ".to_vec();
-    out.extend(locale::month_name(m).bytes);
-    out.extend(format!(" {y}\n").bytes());
-    for (name, line) in locale::weekday_names().iter().zip(month.weekday_lines()) {
-        out.extend(name);
-        out.extend(line.bytes());
-        out.push(b'\n');
+fn center(text: Text, width: usize) -> Text {
+    let leading = width.saturating_sub(text.width) / 2;
+    let mut bytes = vec![b' '; leading];
+    bytes.extend(text.bytes);
+    Text {
+        bytes,
+        width: leading + text.width,
     }
-    if weeks {
-        out.extend(format!("  {}\n", month.week_numbers()).bytes());
-    }
-    out
 }
 
-/// A whole year for `ncal`.
-pub fn ncal_year(y: i32, style: Style, weeks: bool) -> Vec<u8> {
-    let (per_row, width) = if style.day_of_year { (3, 24) } else { (4, 18) };
+/// Lines with a label, and one column for each month.
+struct Lines {
+    buf: Vec<u8>,
+    width: usize,
+    gap: &'static [u8],
+}
+
+impl Lines {
+    fn push(&mut self, label: &[u8], columns: impl IntoIterator<Item = Text>) {
+        self.buf.extend(label);
+        for text in columns {
+            let padding = self.width.saturating_sub(text.width);
+            self.buf.extend(text.bytes);
+            self.buf.extend(iter::repeat_n(b' ', padding));
+            self.buf.extend(self.gap);
+        }
+        self.buf.push(b'\n');
+    }
+}
+
+/// Write the months from `first` to `last`, inclusive.
+pub fn months(
+    out: &mut impl Write,
+    first: MonthIndex,
+    last: MonthIndex,
+    style: &Style,
+) -> io::Result<()> {
+    let per_row = style.months_per_row();
+    let width = style.month_width();
     let weekdays = locale::weekday_names();
 
-    let mut out = Vec::new();
-    center(&mut out, &y.to_string().into(), per_row * width);
-    out.push(b'\n');
+    // With at least one full row, starting where a row would start in a whole
+    // year, years are shown above the months. Otherwise they follow each name.
+    let year_above =
+        last.0 - first.0 + 1 >= per_row as i32 && (first.month() - 1) % per_row as i32 == 0;
+    let mut year_shown = None;
 
-    // Append one line across adjacent months; only the last is not padded.
-    let mut across = |label: &[u8], parts: Vec<Text>| {
-        out.extend(label);
-        for (i, part) in parts.iter().enumerate() {
-            left(&mut out, part, if i + 1 < parts.len() { width } else { 0 });
+    for start in (first.0..=last.0).step_by(per_row) {
+        let row: Vec<MonthIndex> = (start..=last.0).take(per_row).map(MonthIndex).collect();
+        let year = row[0].year();
+        let mut lines = Lines {
+            buf: Vec::new(),
+            width,
+            gap: if style.layout == Layout::Cal {
+                b"  "
+            } else {
+                b""
+            },
+        };
+
+        if start != first.0 {
+            lines.buf.push(b'\n');
         }
-        out.push(b'\n');
-    };
-
-    let numbers: Vec<i32> = (1..=12).collect();
-    for row in numbers.chunks(per_row) {
-        across(
-            b"    ",
-            row.iter().map(|&m| locale::month_name(m)).collect(),
-        );
-        let months: Vec<Month> = row.iter().map(|&m| Month::new(y, m, style)).collect();
-        let lines: Vec<_> = months.iter().map(Month::weekday_lines).collect();
-        for (i, name) in weekdays.iter().enumerate() {
-            across(name, lines.iter().map(|l| l[i].clone().into()).collect());
+        if year_above && year_shown != Some(year) {
+            let title = center(year.to_string().into(), per_row * width);
+            lines.buf.extend(title.bytes);
+            lines.buf.push(b'\n');
+            year_shown = Some(year);
         }
-        if weeks {
-            across(
-                b"  ",
-                months.iter().map(|m| m.week_numbers().into()).collect(),
-            );
-        }
-    }
-    out
-}
 
-/// Width of a month for `cal`.
-fn cal_width(style: Style) -> usize {
-    7 * style.cell_width() - 1
-}
-
-/// The line of weekday names for `cal`.
-fn cal_header(style: Style) -> Vec<u8> {
-    let mut names = locale::weekday_names();
-    names.rotate_right(1); // Sunday first
-    if style.day_of_year {
-        [b" ", names.join(&b"  "[..]).as_slice()].concat()
-    } else {
-        names.join(&b' ')
-    }
-}
-
-/// One month for `cal`.
-pub fn cal_month(y: i32, m: i32, style: Style) -> Vec<u8> {
-    let mut title = locale::month_name(m);
-    let year = format!(" {y}");
-    title.width += year.len();
-    title.bytes.extend(year.bytes());
-
-    let mut out = Vec::new();
-    center(&mut out, &title, cal_width(style));
-    out.push(b'\n');
-    out.extend(cal_header(style));
-    out.push(b'\n');
-    for line in Month::new(y, m, style).week_lines() {
-        out.extend(line.bytes());
-        out.push(b'\n');
-    }
-    out
-}
-
-/// A whole year for `cal`.
-pub fn cal_year(y: i32, style: Style) -> Vec<u8> {
-    let per_row = if style.day_of_year { 2 } else { 3 };
-    let width = cal_width(style);
-    let header = vec![cal_header(style); per_row].join(&b"  "[..]);
-
-    let mut out = Vec::new();
-    center(&mut out, &y.to_string().into(), per_row * (width + 1));
-    out.extend(b"\n\n");
-
-    let numbers: Vec<i32> = (1..=12).collect();
-    for row in numbers.chunks(per_row) {
-        let mut pending = 0;
-        for &m in row {
-            out.extend(blanks(pending));
-            pending = center(&mut out, &locale::month_name(m), width) + 2;
-        }
-        out.push(b'\n');
-        out.extend(&header);
-        out.push(b'\n');
-
-        let lines: Vec<_> = row
-            .iter()
-            .map(|&m| Month::new(y, m, style).week_lines())
-            .collect();
-        for i in 0..6 {
-            let (last, others) = lines.split_last().expect("rows are not empty");
-            for month in others {
-                out.extend(format!("{:width$}  ", month[i]).bytes());
+        let titles = row.iter().map(|index| {
+            let mut title = locale::month_name(index.month());
+            if !year_above {
+                let year = format!(" {}", index.year());
+                title.width += year.len();
+                title.bytes.extend(year.bytes());
             }
-            out.extend(last[i].bytes());
-            out.push(b'\n');
+            title
+        });
+        let months: Vec<Month> = row.iter().map(|&i| Month::new(i, style)).collect();
+
+        match style.layout {
+            Layout::Cal => {
+                lines.push(b"", titles.map(|title| center(title, width)));
+                let header = cal_header(&weekdays, style);
+                lines.push(b"", iter::repeat_n(header, row.len()));
+                for i in 0..6 {
+                    lines.push(b"", months.iter().map(|m| m.week_line(i)));
+                }
+            }
+            Layout::Ncal => {
+                lines.push(b"    ", titles);
+                for (wd, name) in (0..).zip(&weekdays) {
+                    lines.push(&name.bytes, months.iter().map(|m| m.weekday_line(wd)));
+                }
+                if style.weeks {
+                    lines.push(b"  ", months.iter().map(Month::week_numbers));
+                }
+            }
         }
+        out.write_all(&lines.buf)?;
     }
-    out
+    Ok(())
+}
+
+/// The names of the weekdays for `cal`, from Sunday.
+fn cal_header(weekdays: &[Text; 7], style: &Style) -> Text {
+    let mut header = Text::default();
+    for (i, name) in weekdays.iter().cycle().skip(6).take(7).enumerate() {
+        let blanks = style.cell_width() - 2 - usize::from(i == 0);
+        header.bytes.extend(iter::repeat_n(b' ', blanks));
+        header.bytes.extend(&name.bytes);
+        header.width += blanks + name.width;
+    }
+    header
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::Date;
+
+    fn render(layout: Layout, highlighter: Highlighter) -> String {
+        let reform = Reform::BRITISH;
+        let day = reform.to_day(Date::new(2026, 12, 6));
+        let style = Style {
+            layout,
+            reform,
+            day_of_year: false,
+            weeks: false,
+            highlight: Some((day, highlighter)),
+        };
+        let december = MonthIndex::new(2026, 12);
+        let mut out = Vec::new();
+        months(&mut out, december, december, &style).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn highlighting_does_not_affect_padding() {
+        let standout = Highlighter::Standout {
+            on: b"<".into(),
+            off: b">".into(),
+        };
+        let out = render(Layout::Ncal, standout.clone());
+        assert!(out.contains("\nSu < 6> 13 20 27      \n"), "{out}");
+        let out = render(Layout::Cal, standout);
+        assert!(out.contains("\n< 6>  7  8  9 10 11 12  \n"), "{out}");
+        let out = render(Layout::Ncal, Highlighter::Overstrike);
+        assert!(out.contains("\nSu _\x08 _\x086 13 20 27      \n"), "{out}");
+    }
 }

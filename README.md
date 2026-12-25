@@ -1,7 +1,7 @@
 # ncal
 
 A Rust port of the BSD `cal(1)` and `ncal(1)` calendar utilities, based on the
-sources in Mac OS X 10.9 (`misc_cmds-32`), which come from FreeBSD.
+sources in macOS 26 (`misc_cmds-45`), which come from FreeBSD.
 
 ```
 $ ncal -w 9 1752
@@ -17,8 +17,11 @@ Su 17 24
 ```
 
 `cargo install --path .` installs both `ncal` and `cal`. They are the same
-program, which behaves like `cal` if invoked by that name. See `man/ncal.1` for
-the options.
+program, which behaves like `cal` if its name starts with that. See
+`man/ncal.1` for the options.
+
+The only library needed is ncurses, for highlighting. It is part of macOS; on
+Linux, install its development package (such as `libncurses-dev`).
 
 ## Layout
 
@@ -28,7 +31,8 @@ the options.
 | `src/easter.rs`   | dates of Easter                             | `easter.c`         |
 | `src/reform.rs`   | switches from Julian to Gregorian calendar  | `ncal.c`           |
 | `src/render.rs`   | layout of months and years                  | `ncal.c`           |
-| `src/locale.rs`   | safe wrappers for the C library (all `unsafe` code) | `ncal.c`   |
+| `src/locale.rs`   | safe wrappers for the C library             | `ncal.c`           |
+| `src/terminal.rs` | highlighting, with a wrapper for termcap    | `ncal.c`           |
 | `src/cli.rs`      | command line                                | `ncal.c`, `getopt` |
 
 ## Testing
@@ -38,21 +42,26 @@ of the original, build it and point the tests to it:
 
 ```
 mkdir -p target/reference
-cc -w -I$SRC -o target/reference/ncal $SRC/*.c   # SRC=.../misc_cmds-32/ncal
+cc -w -I$SRC -o target/reference/ncal $SRC/*.c -lncurses   # SRC=.../misc_cmds/ncal
 cp target/reference/ncal target/reference/cal
 NCAL_REFERENCE_DIR=$PWD/target/reference cargo test --release
 ```
 
 ## Compatibility
 
-The output is meant to be identical to that of the original, quirks included.
-For example, `cal -m 8 1999` shows all of 1999, although the manual says
-otherwise.
+The output is meant to be identical to that of the original, with these
+deliberate exceptions:
 
-The exception is locales whose month names overflow the original's fixed-size
-buffers (such as `mn_MN`), or don't match their declared encoding
-(`zh_HK.Big5HKSCS`). There the original crashes or prints garbage; this port
-doesn't.
+- `ncal -C` and `ncal -H` obey the calendar switch of 1752, just like `cal`. The
+  original forgets about it unless invoked as `cal`.
+- Names are aligned by their width on the terminal. The original counts
+  characters, which misaligns columns in Chinese and Japanese, for example.
+- Long month names and combining characters are shown in full. The original cuts
+  off vowel signs in Hindi, and repeats or fails on some Irish and Mongolian
+  month names.
+- Malformed dates for `-d` and `-H`, and months before March of year 0 or after
+  year 99999 (with `-A` and `-B`), are errors rather than undefined behavior.
+- A repeated `-B` is reported as such, not as a repeated `-A`.
 
 ## License
 

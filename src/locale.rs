@@ -26,7 +26,7 @@ unsafe extern "C" {
 }
 
 /// Encoded text, along with the number of terminal columns it takes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Text {
     pub bytes: Vec<u8>,
     pub width: usize,
@@ -69,11 +69,12 @@ pub fn time_locale() -> String {
     }
 }
 
-/// Full name of a month (1 to 12), capitalized.
+/// Full name of a month (1 to 12), capitalized. This is the form used without
+/// a day, which differs from the one in dates in some languages.
 pub fn month_name(m: i32) -> Text {
     let mut tm = zeroed_tm();
     tm.tm_mon = m - 1;
-    let name = strftime(c"%B", &tm);
+    let name = strftime(c"%OB", &tm);
     let Some(mut wide) = to_wide(&name) else {
         return Text {
             width: name.len(),
@@ -92,22 +93,29 @@ pub fn month_name(m: i32) -> Text {
 }
 
 /// Names of the weekdays from Monday to Sunday, cut or padded to two columns.
-pub fn weekday_names() -> [Vec<u8>; 7] {
+pub fn weekday_names() -> [Text; 7] {
     std::array::from_fn(|i| {
         let mut tm = zeroed_tm();
         tm.tm_wday = (i as c_int + 1) % 7;
         let name = strftime(c"%a", &tm);
         let Some(wide) = to_wide(&name) else {
-            return name;
+            return Text {
+                width: name.len(),
+                bytes: name,
+            };
         };
-        // The shortest prefix with at least two columns, or everything.
-        let end = (1..=wide.len()).find(|&n| display_width(&wide[..n]).is_some_and(|w| w >= 2));
-        let prefix = &wide[..end.unwrap_or(wide.len())];
-        let mut bytes = to_multibyte(prefix).unwrap_or(name);
-        if end.is_none() {
-            bytes.push(b' ');
+        // The first two characters, or only one if they are wide.
+        let mut prefix = &wide[..wide.len().min(2)];
+        if display_width(prefix).is_some_and(|w| w > 2) {
+            prefix = &prefix[..1];
         }
-        bytes
+        let width = display_width(prefix).unwrap_or(prefix.len());
+        let mut bytes = vec![b' '; 2usize.saturating_sub(width)];
+        bytes.extend(to_multibyte(prefix).unwrap_or(name));
+        Text {
+            bytes,
+            width: width.max(2),
+        }
     })
 }
 
@@ -156,8 +164,8 @@ pub fn parse_month_name(s: &[u8]) -> Option<i32> {
     })
 }
 
-/// The current local year and month.
-pub fn current_month() -> (i32, i32) {
+/// The current local date.
+pub fn today() -> Date {
     let mut tm = zeroed_tm();
     // SAFETY: both functions get valid pointers. Should localtime_r fail, tm
     // stays zeroed.
@@ -165,7 +173,7 @@ pub fn current_month() -> (i32, i32) {
         let now = libc::time(ptr::null_mut());
         libc::localtime_r(&now, &mut tm);
     }
-    (tm.tm_year + 1900, tm.tm_mon + 1)
+    Date::new(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
 }
 
 fn zeroed_tm() -> tm {

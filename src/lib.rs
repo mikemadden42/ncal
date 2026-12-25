@@ -6,7 +6,7 @@
 //! * [`calendar`] and [`easter`] are pure date arithmetic (C: libcalendar).
 //! * [`reform`] knows when each country left the Julian calendar.
 //! * [`render`] lays out months and years.
-//! * [`locale`] is the only module that talks to the C library.
+//! * [`locale`] wraps the C library, and [`terminal`] the terminal database.
 //! * [`cli`] parses arguments and ties everything together.
 
 pub mod calendar;
@@ -15,3 +15,4 @@ pub mod easter;
 pub mod locale;
 pub mod reform;
 pub mod render;
+pub mod terminal;
