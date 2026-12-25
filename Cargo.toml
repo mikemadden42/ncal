@@ -1,0 +1,10 @@
+[package]
+name = "ncal"
+version = "0.1.0"
+edition = "2024"
+description = "Rust port of the BSD cal(1) and ncal(1) calendar utilities"
+license = "MIT AND BSD-2-Clause"
+default-run = "ncal"
+
+[dependencies]
+libc = "0.2"
