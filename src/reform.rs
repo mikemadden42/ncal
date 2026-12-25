@@ -25,7 +25,7 @@ impl Reform {
         nd <= self.last_julian_day
     }
 
-    fn to_day(self, date: Date) -> i32 {
+    pub fn to_day(self, date: Date) -> i32 {
         let nd = julian_to_day(date);
         if self.is_julian(nd) {
             nd
@@ -79,12 +79,12 @@ const fn c(code: &'static str, name: &'static str, y: i32, m: i32, d: i32) -> Co
     }
 }
 
-pub static COUNTRIES: [Country; 35] = [
+pub static COUNTRIES: [Country; 34] = [
     c("AL", "Albania", 1912, 11, 30),
     c("AT", "Austria", 1583, 10, 5),
     c("AU", "Australia", 1752, 9, 2),
     c("BE", "Belgium", 1582, 12, 14),
-    c("BG", "Bulgaria", 1916, 3, 18),
+    c("BG", "Bulgaria", 1916, 3, 31),
     c("CA", "Canada", 1752, 9, 2),
     c("CH", "Switzerland", 1655, 2, 28),
     c("CN", "China", 1911, 12, 18),
@@ -100,8 +100,7 @@ pub static COUNTRIES: [Country; 35] = [
     c("IS", "Iceland", 1700, 11, 16),
     c("IT", "Italy", 1582, 10, 4),
     c("JP", "Japan", 1918, 12, 18),
-    c("LI", "Lithuania", 1918, 2, 1),
-    c("LN", "Latin", 9999, 5, 31),
+    c("LT", "Lithuania", 1918, 2, 1),
     c("LU", "Luxembourg", 1582, 12, 14),
     c("LV", "Latvia", 1918, 2, 1),
     c("NL", "Netherlands", 1582, 12, 14),
@@ -111,7 +110,7 @@ pub static COUNTRIES: [Country; 35] = [
     c("RO", "Romania", 1919, 3, 31),
     c("RU", "Russia", 1918, 1, 31),
     c("SI", "Slovenia", 1919, 3, 4),
-    c("SW", "Sweden", 1753, 2, 17),
+    c("SE", "Sweden", 1753, 2, 17),
     c("TR", "Turkey", 1926, 12, 18),
     c("US", "United States", 1752, 9, 2),
     c("YU", "Yugoslavia", 1919, 3, 4),
@@ -142,16 +141,17 @@ mod tests {
     fn locales() {
         assert_eq!(by_locale("de_DE.UTF-8").code, "DE");
         assert_eq!(by_locale("C").code, "US");
+        assert_eq!(by_locale("sv_SE.UTF-8").code, "SE");
         assert_eq!(by_locale("pt_BR.US-ASCII").code, "US");
         assert_eq!(by_locale("DE").code, "US");
     }
 
     #[test]
     fn skipped_months() {
-        // Latin: 9999-05-31 (Julian) is followed by August (Gregorian).
-        let latin = by_code(b"LN").unwrap().reform();
-        let june = latin.first_of_month(9999, 6);
-        assert_eq!(june, latin.first_of_month(9999, 8));
-        assert_eq!(latin.to_date(june - 1), Date::new(9999, 5, 31));
+        // The day after 9999-05-31 (Julian) is in August (Gregorian).
+        let late = Reform::after(Date::new(9999, 5, 31));
+        let june = late.first_of_month(9999, 6);
+        assert_eq!(june, late.first_of_month(9999, 8));
+        assert_eq!(late.to_date(june - 1), Date::new(9999, 5, 31));
     }
 }

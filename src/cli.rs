@@ -1,21 +1,29 @@
 //! Command line handling.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
 
-use crate::calendar::{day_to_gregorian, day_to_julian};
+use crate::calendar::{Date, day_to_gregorian, day_to_julian};
 use crate::reform::{self, COUNTRIES, Country, Reform};
-use crate::render::{self, Style};
+use crate::render::{self, Layout, MonthIndex, Style};
+use crate::terminal::Highlighter;
 use crate::{easter, locale};
 
 const USAGE: &str = "\
-usage: cal [-jy] [[month] year]
-       cal [-j] [-m month] [year]
-       ncal [-Jjpwy] [-s country_code] [[month] year]
-       ncal [-Jeo] [year]
+Usage: cal [general options] [-hjy] [[month] year]
+       cal [general options] [-hj] [-m month] [year]
+       ncal [general options] [-hJjpwy] [-s country_code] [[month] year]
+       ncal [general options] [-hJeo] [year]
+General options: [-NC3] [-A months] [-B months]
+For debug the highlighting: [-H yyyy-mm-dd] [-d yyyy-mm]
 ";
+
+/// The range of months that can be shown. Day numbers start in March of year
+/// zero; the end is arbitrary.
+const FIRST_MONTH: MonthIndex = MonthIndex::new(0, 3);
+const LAST_MONTH: MonthIndex = MonthIndex::new(99999, 12);
 
 /// EX_USAGE from sysexits.h.
 const EX_USAGE: u8 = 64;
@@ -31,31 +39,34 @@ pub fn main() -> ExitCode {
         complain(progname, format!("setlocale: {reason}").as_bytes());
     }
 
-    match run(progname == b"cal", &args) {
-        Ok(out) => {
-            let mut stdout = io::stdout().lock();
-            match stdout.write_all(&out).and_then(|()| stdout.flush()) {
-                Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
-                    complain(progname, format!("stdout: {e}").as_bytes());
-                    ExitCode::FAILURE
-                }
-                _ => ExitCode::SUCCESS,
-            }
+    let layout = if progname.starts_with(b"cal") {
+        Layout::Cal
+    } else {
+        Layout::Ncal
+    };
+    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let result =
+        run(layout, &args, &mut stdout).and_then(|()| stdout.flush().map_err(Error::Output));
+
+    match result {
+        Ok(()) => return ExitCode::SUCCESS,
+        Err(Error::Output(e)) if e.kind() == io::ErrorKind::BrokenPipe => {
+            return ExitCode::SUCCESS;
         }
-        Err(error) => {
-            match error {
-                Error::Usage => {}
-                // getopt(3) shows the program's name as it was invoked.
-                Error::Option(message) => complain(&argv0, &message),
-                Error::Value(message) => {
-                    complain(progname, &message);
-                    return ExitCode::from(EX_USAGE);
-                }
-            }
-            let _ = io::stderr().write_all(USAGE.as_bytes());
-            ExitCode::from(EX_USAGE)
+        Err(Error::Output(e)) => {
+            complain(progname, format!("stdout: {e}").as_bytes());
+            return ExitCode::FAILURE;
         }
+        Err(Error::Value(message)) => {
+            complain(progname, &message);
+            return ExitCode::from(EX_USAGE);
+        }
+        // getopt(3) shows the program's name as it was invoked.
+        Err(Error::Option(message)) => complain(&argv0, &message),
+        Err(Error::Usage) => {}
     }
+    let _ = io::stderr().write_all(USAGE.as_bytes());
+    ExitCode::from(EX_USAGE)
 }
 
 fn complain(name: &[u8], message: &[u8]) {
@@ -63,39 +74,65 @@ fn complain(name: &[u8], message: &[u8]) {
     let _ = io::stderr().write_all(&line);
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Error {
     /// Wrong usage, without further explanation.
     Usage,
     /// Unknown option or missing option argument.
     Option(Vec<u8>),
-    /// Bad value; the usage is not shown.
+    /// Bad value or combination of options; the usage is not shown.
     Value(Vec<u8>),
+    /// The output could not be written.
+    Output(io::Error),
 }
 
-/// Produce the output for the given arguments (excluding the program name).
-fn run(is_cal: bool, args: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Output(e)
+    }
+}
+
+fn value_error<T>(message: &str) -> Result<T, Error> {
+    Err(Error::Value(message.into()))
+}
+
+/// Write the output for the given arguments (excluding the program name).
+fn run(mut layout: Layout, args: &[Vec<u8>], out: &mut impl Write) -> Result<(), Error> {
     let country = reform::by_locale(&locale::time_locale());
-    let mut reform = if is_cal {
-        Reform::BRITISH
-    } else {
-        country.reform()
-    };
+    let mut reform = country.reform();
     let mut julian_calendar = false;
     let mut day_of_year = false;
     let mut whole_year = false;
     let mut weeks = false;
     let mut show_easter = false;
     let mut orthodox = false;
-    let mut month_arg: Option<&[u8]> = None;
+    let mut no_highlight = false;
+    let mut three_months = false;
+    let mut before: Option<i32> = None;
+    let mut after: Option<i32> = None;
+    let mut month_option: Option<&[u8]> = None;
+    let mut current_month: Option<&[u8]> = None;
+    let mut highlight_date: Option<&[u8]> = None;
 
     let mut options = Options::new(args);
-    while let Some((option, value)) = options.next(b"Jejm:ops:wy")? {
+    while let Some((option, value)) = options.next(b"3A:B:Cd:eH:hjJm:Nops:wy")? {
         match option {
+            b'3' => three_months = true,
+            b'A' if after.is_some() => return value_error("Double -A specified"),
+            b'A' => after = Some(parse_count(value, "-A")?),
+            b'B' if before.is_some() => return value_error("Double -B specified"),
+            b'B' => before = Some(parse_count(value, "-B")?),
+            b'C' => layout = Layout::Cal,
+            b'N' => layout = Layout::Ncal,
+            b'd' => current_month = Some(value),
+            b'H' => highlight_date = Some(value),
+            b'h' => no_highlight = true,
             b'j' => day_of_year = true,
-            b'm' => month_arg = Some(value),
+            b'm' if month_option.is_some() => return value_error("Double -m specified"),
+            b'm' => month_option = Some(value),
             b'y' => whole_year = true,
-            _ if is_cal => return Err(Error::Usage),
+            // The others are for ncal only.
+            _ if layout == Layout::Cal => return Err(Error::Usage),
             b'J' => {
                 reform = Reform::NEVER;
                 julian_calendar = true;
@@ -105,7 +142,7 @@ fn run(is_cal: bool, args: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
                 show_easter = true;
                 orthodox = true;
             }
-            b'p' => return Ok(country_table(country)),
+            b'p' => return Ok(out.write_all(&country_table(country))?),
             b's' => {
                 reform = reform::by_code(value)
                     .ok_or_else(|| Error::Value([value, b": invalid country code"].concat()))?
@@ -116,37 +153,88 @@ fn run(is_cal: bool, args: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
         }
     }
 
-    let operands = options.operands();
-    let (y, current_m) = match operands {
-        [] => locale::current_month(),
-        [year] => (parse_year(year)?, 0),
+    // `m` is the month that a relative month is compared to.
+    let (y, m, given_year, given_month) = match options.operands() {
+        [] => {
+            let (y, m) = match current_month {
+                Some(arg) => parse_current_month(arg)?,
+                None => {
+                    let today = locale::today();
+                    (today.y, today.m)
+                }
+            };
+            (y, m, false, None)
+        }
+        [year] => (parse_year(year)?, 0, true, None),
         [month, year] if !show_easter => {
-            month_arg = Some(month);
-            (parse_year(year)?, 0)
+            let m = parse_int(month).map_or(0, |(m, _)| m as i32);
+            (parse_year(year)?, m, true, Some(month.as_slice()))
         }
         _ => return Err(Error::Usage),
     };
-    let m = match month_arg {
-        Some(arg) => parse_month(arg)?,
-        None => current_m,
+    let (y, m) = match given_month.or(month_option) {
+        Some(arg) => parse_month(arg, y, m)?,
+        None => (y, m),
     };
 
-    if show_easter {
-        return Ok(easter_line(y, julian_calendar, orthodox));
+    let one_month = given_month.is_some() || month_option.is_some();
+    if three_months && (after.is_some() || before.is_some()) {
+        return value_error("-3 together with -A and -B is not supported.");
+    }
+    if three_months && whole_year {
+        return value_error("-3 together with -y is not supported.");
+    }
+    if three_months && given_year && !one_month {
+        return value_error("-3 together with a given year but no given month is not supported.");
+    }
+    if month_option.is_some() && given_month.is_some() {
+        return value_error("-m together with a given month is not supported.");
+    }
+    if whole_year && month_option.is_some() {
+        return value_error("-y together with -m is not supported.");
+    }
+    if whole_year && given_month.is_some() {
+        return value_error("-y together a given month is not supported.");
+    }
+    if whole_year && (after.is_some() || before.is_some()) {
+        return value_error("-y together a -A or -B is not supported.");
     }
 
-    let style = Style {
-        reform,
-        day_of_year,
+    let highlight_date = highlight_date.map(parse_date).transpose()?;
+
+    if show_easter {
+        return Ok(out.write_all(&easter_line(y, julian_calendar, orthodox))?);
+    }
+
+    let (m, default_before, default_after) = if whole_year || (given_year && !one_month) {
+        (1, 0, 11)
+    } else if three_months {
+        (m, 1, 1)
+    } else {
+        (m, 0, 0)
     };
-    // As in the original, a lone year shows the whole year even with -m.
-    whole_year |= operands.len() == 1;
-    Ok(match (is_cal, whole_year) {
-        (true, true) => render::cal_year(y, style),
-        (true, false) => render::cal_month(y, m, style),
-        (false, true) => render::ncal_year(y, style, weeks),
-        (false, false) => render::ncal_month(y, m, style, weeks),
-    })
+    let index = MonthIndex::new(y, m).0;
+    let first = MonthIndex(index.saturating_sub(before.unwrap_or(default_before)));
+    let last = MonthIndex(index.saturating_add(after.unwrap_or(default_after)));
+    if first < FIRST_MONTH || last > LAST_MONTH {
+        return value_error("months not in range 0-03..99999-12");
+    }
+
+    let highlight = (!no_highlight && io::stdout().is_terminal()).then(|| {
+        let date = highlight_date.unwrap_or_else(locale::today);
+        (Reform::BRITISH.to_day(date), Highlighter::from_env())
+    });
+    let style = Style {
+        layout,
+        reform: match layout {
+            Layout::Cal => Reform::BRITISH,
+            Layout::Ncal => reform,
+        },
+        day_of_year,
+        weeks,
+        highlight,
+    };
+    Ok(render::months(out, first, last, &style)?)
 }
 
 fn easter_line(y: i32, julian_calendar: bool, orthodox: bool) -> Vec<u8> {
@@ -186,41 +274,84 @@ fn country_table(default: &Country) -> Vec<u8> {
     out.into_bytes()
 }
 
-fn parse_year(s: &[u8]) -> Result<i32, Error> {
-    // Truncate like atoi(3).
-    let y = parse_int(s).unwrap_or(0) as i32;
-    if (1..=9999).contains(&y) {
-        Ok(y)
-    } else {
-        Err(Error::Value(
-            format!("year {y} not in range 1..9999").into_bytes(),
-        ))
+/// The number of a `-A` or `-B` option.
+fn parse_count(s: &[u8], option: &str) -> Result<i32, Error> {
+    match parse_int(s) {
+        Some((n, _)) if n as i32 > 0 => Ok(n as i32),
+        _ => value_error(&format!("Argument to {option} must be positive")),
     }
 }
 
-fn parse_month(s: &[u8]) -> Result<i32, Error> {
-    let m = match parse_int(s) {
-        Some(m) => Some(m as i32),
-        None => locale::parse_month_name(s),
+fn parse_year(s: &[u8]) -> Result<i32, Error> {
+    // Truncate like atoi(3).
+    match parse_int(s) {
+        Some((y, _)) if (1..=9999).contains(&(y as i32)) => Ok(y as i32),
+        _ => Err(Error::Value(
+            [b"year `", s, b"' not in range 1..9999"].concat(),
+        )),
+    }
+}
+
+/// Parse a month's name or number into a year and month. After a number, `f`
+/// or `p` stand for the following or preceding such month, relative to `m`.
+fn parse_month(s: &[u8], y: i32, m: i32) -> Result<(i32, i32), Error> {
+    let parsed = match parse_int(s) {
+        Some((n, suffix)) => {
+            let n = n as i32;
+            match suffix {
+                b"" => Some((y, n)),
+                [b'f' | b'F', ..] => Some((y + i32::from(n <= m), n)),
+                [b'p' | b'P', ..] => Some((y - i32::from(n >= m), n)),
+                _ => None,
+            }
+        }
+        None => locale::parse_month_name(s).map(|n| (y, n)),
     };
-    m.filter(|m| (1..=12).contains(m))
+    parsed
+        .filter(|(_, n)| (1..=12).contains(n))
         .ok_or_else(|| Error::Value([s, b" is neither a month number (1..12) nor a name"].concat()))
 }
 
-/// Parse a leading decimal number like strtol(3): skip white space, ignore
-/// anything after the digits, and saturate. `None` if there are no digits.
-fn parse_int(s: &[u8]) -> Option<i64> {
+/// The number at a fixed position in a date.
+fn parse_field(s: &[u8], at: usize, max: i64) -> Option<i32> {
+    let (n, _) = parse_int(s.get(at..)?)?;
+    (1..=max).contains(&n).then_some(n as i32)
+}
+
+/// Parse the `yyyy-mm` of `-d`.
+fn parse_current_month(s: &[u8]) -> Result<(i32, i32), Error> {
+    parse_field(s, 0, 9999)
+        .zip(parse_field(s, 5, 12))
+        .ok_or_else(|| Error::Value([s, b": invalid month, expected yyyy-mm"].concat()))
+}
+
+/// Parse the `yyyy-mm-dd` of `-H`.
+fn parse_date(s: &[u8]) -> Result<Date, Error> {
+    let date = || {
+        Some(Date::new(
+            parse_field(s, 0, 9999)?,
+            parse_field(s, 5, 12)?,
+            parse_field(s, 8, 31)?,
+        ))
+    };
+    date().ok_or_else(|| Error::Value([s, b": invalid date, expected yyyy-mm-dd"].concat()))
+}
+
+/// Parse a leading decimal number like strtol(3): skip white space, and
+/// saturate. Returns the number and the rest, or `None` without any digits.
+fn parse_int(s: &[u8]) -> Option<(i64, &[u8])> {
     let start = s.iter().position(|b| !matches!(b, b' ' | b'\t'..=b'\r'))?;
-    let (negative, digits) = match &s[start..] {
+    let (negative, s) = match &s[start..] {
         [b'-', rest @ ..] => (true, rest),
         [b'+', rest @ ..] => (false, rest),
         rest => (false, rest),
     };
-    if !digits.first()?.is_ascii_digit() {
+    let len = s.iter().take_while(|b| b.is_ascii_digit()).count();
+    if len == 0 {
         return None;
     }
-    let digits = digits.iter().take_while(|b| b.is_ascii_digit());
-    Some(digits.fold(0i64, |n, b| {
+    let (digits, rest) = s.split_at(len);
+    let n = digits.iter().fold(0i64, |n, b| {
         let digit = i64::from(b - b'0');
         let n = n.saturating_mul(10);
         if negative {
@@ -228,7 +359,8 @@ fn parse_int(s: &[u8]) -> Option<i64> {
         } else {
             n.saturating_add(digit)
         }
-    }))
+    });
+    Some((n, rest))
 }
 
 /// A minimal getopt(3): options stop at the first operand or after `--`.
@@ -294,14 +426,43 @@ mod tests {
 
     #[test]
     fn integers() {
-        assert_eq!(parse_int(b" \t+12x"), Some(12));
-        assert_eq!(parse_int(b"-3"), Some(-3));
-        assert_eq!(parse_int(b"0x10"), Some(0));
-        assert_eq!(parse_int(b"99999999999999999999"), Some(i64::MAX));
-        assert_eq!(parse_int(b"-99999999999999999999"), Some(i64::MIN));
+        assert_eq!(parse_int(b" \t+12x"), Some((12, &b"x"[..])));
+        assert_eq!(parse_int(b"-3"), Some((-3, &b""[..])));
+        assert_eq!(
+            parse_int(b"99999999999999999999"),
+            Some((i64::MAX, &b""[..]))
+        );
+        assert_eq!(
+            parse_int(b"-99999999999999999999"),
+            Some((i64::MIN, &b""[..]))
+        );
         assert_eq!(parse_int(b"-"), None);
         assert_eq!(parse_int(b""), None);
         assert_eq!(parse_int(b"may"), None);
+    }
+
+    #[test]
+    fn relative_months() {
+        let parse = |s: &str| parse_month(s.as_bytes(), 2026, 6).ok();
+        assert_eq!(parse("3"), Some((2026, 3)));
+        assert_eq!(parse("3f"), Some((2027, 3)));
+        assert_eq!(parse("9F"), Some((2026, 9)));
+        assert_eq!(parse("3p"), Some((2026, 3)));
+        assert_eq!(parse("6p"), Some((2025, 6)));
+        assert_eq!(parse("3x"), None);
+        assert_eq!(parse("13p"), None);
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(
+            parse_date(b"2026-12-25").ok(),
+            Some(Date::new(2026, 12, 25))
+        );
+        assert!(parse_date(b"2026-12").is_err());
+        assert!(parse_date(b"").is_err());
+        assert_eq!(parse_current_month(b"2020-2").ok(), Some((2020, 2)));
+        assert!(parse_current_month(b"2020-13").is_err());
     }
 
     #[test]
