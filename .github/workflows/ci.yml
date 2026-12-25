@@ -1,0 +1,69 @@
+name: CI
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Test ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ncurses
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libncurses-dev
+      - name: Run tests
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --target ${{ matrix.target }}
+
+  linux32:
+    name: Test ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: i686-unknown-linux-gnu
+            arch: i386
+            compiler: gcc-multilib
+          - target: armv7-unknown-linux-gnueabihf
+            arch: armhf
+            compiler: gcc-arm-linux-gnueabihf
+    steps:
+      - uses: actions/checkout@v4
+      # Integration tests launch cal and ncal directly, so child processes
+      # need ARM emulation too.
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch == 'armhf'
+        with:
+          platforms: arm
+      - name: Install 32-bit libraries and run tests
+        run: |
+          docker run --rm -i -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -e TARGET=${{ matrix.target }} -e ARCH=${{ matrix.arch }} \
+            -e COMPILER=${{ matrix.compiler }} \
+            -e CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+            rust:1-bookworm bash -eu <<'SCRIPT'
+          dpkg --add-architecture "$ARCH"
+          apt-get update
+          apt-get install -y --no-install-recommends "$COMPILER" "libc6-dev:$ARCH" "libncurses-dev:$ARCH"
+          rustup target add "$TARGET"
+          cargo test --locked --target "$TARGET"
+          SCRIPT
