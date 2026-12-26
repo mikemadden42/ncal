@@ -75,7 +75,7 @@ impl InternalDate {
     }
 
     const fn julian_day(self) -> i32 {
-        self.d + MONTH_START[self.m as usize] + self.y * 365 + self.y / 4
+        self.d + MONTH_START[self.m as usize] + self.y * 365 + self.y.div_euclid(4)
     }
 
     const fn gregorian_day(self) -> i32 {
@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        for nd in 306..julian_to_day(Date::new(10000, 1, 1)) {
+        for nd in 0..julian_to_day(Date::new(10000, 1, 1)) {
             assert_eq!(julian_to_day(day_to_julian(nd)), nd);
             assert_eq!(gregorian_to_day(day_to_gregorian(nd)), nd);
         }

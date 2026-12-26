@@ -166,10 +166,7 @@ fn run(mut layout: Layout, args: &[Vec<u8>], out: &mut impl Write) -> Result<(),
             (y, m, false, None)
         }
         [year] => (parse_year(year)?, 0, true, None),
-        [month, year] if !show_easter => {
-            let m = parse_int(month).map_or(0, |(m, _)| m as i32);
-            (parse_year(year)?, m, true, Some(month.as_slice()))
-        }
+        [month, year] if !show_easter => (parse_year(year)?, 0, true, Some(month.as_slice())),
         _ => return Err(Error::Usage),
     };
     let (y, m) = match given_month.or(month_option) {
@@ -277,15 +274,14 @@ fn country_table(default: &Country) -> Vec<u8> {
 /// The number of a `-A` or `-B` option.
 fn parse_count(s: &[u8], option: &str) -> Result<i32, Error> {
     match parse_int(s) {
-        Some((n, _)) if n as i32 > 0 => Ok(n as i32),
+        Some((n, _)) if (1..=i64::from(i32::MAX)).contains(&n) => Ok(n as i32),
         _ => value_error(&format!("Argument to {option} must be positive")),
     }
 }
 
 fn parse_year(s: &[u8]) -> Result<i32, Error> {
-    // Truncate like atoi(3).
     match parse_int(s) {
-        Some((y, _)) if (1..=9999).contains(&(y as i32)) => Ok(y as i32),
+        Some((y, _)) if (1..=9999).contains(&y) => Ok(y as i32),
         _ => Err(Error::Value(
             [b"year `", s, b"' not in range 1..9999"].concat(),
         )),
@@ -296,19 +292,21 @@ fn parse_year(s: &[u8]) -> Result<i32, Error> {
 /// or `p` stand for the following or preceding such month, relative to `m`.
 fn parse_month(s: &[u8], y: i32, m: i32) -> Result<(i32, i32), Error> {
     let parsed = match parse_int(s) {
-        Some((n, suffix)) => {
+        Some((n, suffix)) if (1..=12).contains(&n) => {
             let n = n as i32;
+            // With an explicit year, move to the adjacent year in either syntax.
+            let reference = if m == 0 { n } else { m };
             match suffix {
                 b"" => Some((y, n)),
-                [b'f' | b'F', ..] => Some((y + i32::from(n <= m), n)),
-                [b'p' | b'P', ..] => Some((y - i32::from(n >= m), n)),
+                [b'f' | b'F', ..] => Some((y + i32::from(n <= reference), n)),
+                [b'p' | b'P', ..] => Some((y - i32::from(n >= reference), n)),
                 _ => None,
             }
         }
-        None => locale::parse_month_name(s).map(|n| (y, n)),
+        _ => None,
     };
     parsed
-        .filter(|(_, n)| (1..=12).contains(n))
+        .or_else(|| locale::parse_month_name(s).map(|n| (y, n)))
         .ok_or_else(|| Error::Value([s, b" is neither a month number (1..12) nor a name"].concat()))
 }
 
@@ -334,7 +332,9 @@ fn parse_date(s: &[u8]) -> Result<Date, Error> {
             parse_field(s, 8, 31)?,
         ))
     };
-    date().ok_or_else(|| Error::Value([s, b": invalid date, expected yyyy-mm-dd"].concat()))
+    date()
+        .filter(|&d| Reform::BRITISH.to_date(Reform::BRITISH.to_day(d)) == d)
+        .ok_or_else(|| Error::Value([s, b": invalid date, expected yyyy-mm-dd"].concat()))
 }
 
 /// Parse a leading decimal number like strtol(3): skip white space, and

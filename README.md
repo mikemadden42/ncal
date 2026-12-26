@@ -20,7 +20,7 @@ Su 17 24
 program, which behaves like `cal` if its name starts with that. See
 `man/ncal.1` for the options.
 
-The only library needed is ncurses, for highlighting. It is part of macOS; on
+The only system library needed beyond libc is ncurses, for highlighting. It is part of macOS; on
 Linux, install its development package (such as `libncurses-dev`).
 
 ## Layout
@@ -61,6 +61,16 @@ deliberate exceptions:
   month names.
 - Malformed dates for `-d` and `-H`, and months before March of year 0 or after
   year 99999 (with `-A` and `-B`), are errors rather than undefined behavior.
+- `-J` stays Julian throughout the display range, including year 10000.
+  Day-of-year numbering accounts for the Julian leap day in year zero.
+- `-H` rejects nonexistent dates, including September 3–13, 1752.
+- Out-of-range numeric arguments are checked before conversion to 32 bits.
+- With an explicit year, `-m 3f 2024` and `3f 2024` both select March 2025.
+  The suffix `p` selects the previous year. Without a year, both suffixes
+  are relative to the current month.
+- Printed standalone month names are accepted as input. Ambiguous weekday
+  labels expand to longer names, and columns widen to fit long titles.
+  UTF-8 labels use `unicode-width` even when `LC_CTYPE` differs from `LC_TIME`.
 - A repeated `-B` is reported as such, not as a repeated `-A`.
 
 ## License

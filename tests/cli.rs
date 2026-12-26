@@ -83,14 +83,15 @@ fn cal_day_of_year() {
     );
 }
 
+fn titles(args: &[&str]) -> String {
+    let output = run(NCAL, "C", args);
+    assert!(output.status.success());
+    let out = String::from_utf8(output.stdout).unwrap();
+    out.lines().next().unwrap().trim().to_owned()
+}
+
 #[test]
 fn surrounding_months() {
-    let titles = |args: &[&str]| {
-        let output = run(NCAL, "C", args);
-        assert!(output.status.success());
-        let out = String::from_utf8(output.stdout).unwrap();
-        out.lines().next().unwrap().trim().to_owned()
-    };
     assert_eq!(
         titles(&["-3", "1", "2024"]),
         "December 2023     January 2024      February 2024"
@@ -188,5 +189,157 @@ fn matches_reference() {
                 compare(name, locale, &["-3", &month, "2026"]);
             }
         }
+    }
+}
+
+#[test]
+fn calendar_boundaries() {
+    let output = run(NCAL, "C", &["-Jw", "-A2", "12", "9999"]);
+    let calendar = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<_> = calendar.lines().skip(1).collect();
+    for (column, count) in [(1, 31), (2, 29)] {
+        let start = 2 + 18 * column;
+        let mut days: Vec<u32> = rows[..7]
+            .iter()
+            .flat_map(|row| row[start..start + 18].split_whitespace())
+            .map(|day| day.parse().unwrap())
+            .collect();
+        days.sort_unstable();
+        assert_eq!(days, (1..=count).collect::<Vec<_>>());
+    }
+    assert!(rows[7].trim().is_empty());
+
+    let output = run(NCAL, "C", &["-j", "-B10", "1", "1"]);
+    let calendar = String::from_utf8(output.stdout).unwrap();
+    assert!(calendar.lines().nth(1).unwrap().starts_with("Mo  61"));
+    assert!(calendar.contains(" 366 "));
+}
+
+#[test]
+fn highlight_dates_must_exist() {
+    for date in [
+        "2024-02-31",
+        "2023-02-29",
+        "2024-04-31",
+        "1752-09-03",
+        "1752-09-13",
+    ] {
+        check_error(NCAL, &["-H", date], "invalid date");
+    }
+    for date in ["2024-02-29", "1752-09-02", "1752-09-14", "1700-02-29"] {
+        assert!(run(NCAL, "C", &["-H", date]).status.success(), "{date}");
+    }
+}
+
+#[test]
+fn numeric_inputs_do_not_wrap() {
+    for n in [
+        "4294967297",
+        "-4294967295",
+        "999999999999999999999",
+        "-999999999999999999999",
+    ] {
+        for args in [
+            vec!["-A", n],
+            vec!["-B", n],
+            vec!["--", n],
+            vec!["--", n, "2024"],
+        ] {
+            assert_eq!(run(NCAL, "C", &args).status.code(), Some(64), "{args:?}");
+        }
+    }
+    check_error(NCAL, &["-A2147483648"], "Argument to -A");
+    check_error(NCAL, &["10000"], "year");
+}
+
+#[test]
+fn explicit_year_relative_months() {
+    for (month, expected) in [("3f", "March 2025"), ("3p", "March 2023")] {
+        assert_eq!(titles(&[month, "2024"]), expected);
+        assert_eq!(titles(&["-m", month, "2024"]), expected);
+    }
+    assert_eq!(titles(&["-m", "1f", "-d", "2024-12"]), "January 2025");
+    assert_eq!(titles(&["-m", "12p", "-d", "2024-01"]), "December 2023");
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn localized_titles_and_labels() {
+    use std::collections::HashSet;
+    use unicode_width::UnicodeWidthStr;
+    for locale in [
+        "ru_RU.UTF-8",
+        "ja_JP.UTF-8",
+        "cs_CZ.UTF-8",
+        "mn_MN.UTF-8",
+        "ga_IE.UTF-8",
+        "ar_EG.UTF-8",
+        "he_IL.UTF-8",
+        "pt_BR.UTF-8",
+        "hu_HU.UTF-8",
+        "kk_KZ.UTF-8",
+        "hy_AM.UTF-8",
+    ] {
+        for month in 1..=12 {
+            let output = run(NCAL, locale, &[&month.to_string(), "2024"]);
+            assert!(output.stderr.is_empty(), "{locale}");
+            let calendar = std::str::from_utf8(&output.stdout).unwrap();
+            let title = calendar
+                .lines()
+                .next()
+                .unwrap()
+                .trim()
+                .strip_suffix(" 2024")
+                .unwrap();
+            assert_eq!(
+                run(NCAL, locale, &[title, "2024"]).stdout,
+                output.stdout,
+                "{locale} {title}"
+            );
+        }
+        for bin in [CAL, NCAL] {
+            let output = run(bin, locale, &["-A1", "9", "2024"]);
+            let text = String::from_utf8(output.stdout).unwrap();
+            let mut lines = text.lines();
+            let heading = lines.next().unwrap();
+            assert!(
+                heading.split_once("2024").unwrap().1.starts_with(' '),
+                "{text}"
+            );
+            let width = heading.width() - if bin == NCAL { 2 } else { 0 };
+            assert!(lines.clone().all(|line| line.width() == width), "{text}");
+            if bin == NCAL {
+                let labels: HashSet<_> = lines
+                    .map(|line| line.trim_end_matches(|c: char| c == ' ' || c.is_ascii_digit()))
+                    .collect();
+                assert_eq!(labels.len(), 7, "{text}");
+            }
+        }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn mixed_locale_preserves_utf8_weekdays() {
+    for locale in ["ja_JP.UTF-8", "zh_CN.UTF-8", "ru_RU.UTF-8"] {
+        let args = ["2", "2024"];
+        let output = Command::new(CAL)
+            .env_remove("LC_ALL")
+            .env("LANG", "C")
+            .env("LC_TIME", locale)
+            .env("LC_CTYPE", "C")
+            .args(args)
+            .output()
+            .unwrap();
+        let expected = run(CAL, locale, &args);
+        let header = |bytes: Vec<u8>| {
+            String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(header(output.stdout), header(expected.stdout), "{locale}");
     }
 }
