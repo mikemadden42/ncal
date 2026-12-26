@@ -7,13 +7,11 @@ README and update the manual where user-visible semantics change.
 
 ## P1 — Terminal safety
 
-- [ ] **Remove the fixed-size capability buffer** in [terminal.rs](src/terminal.rs).
-  Two calls to `tgetstr` write into a shared 512-byte area without a capacity
-  argument. The safety comment covers lifetime but gives no bound on writes.
-  Verify support for a null area on the supported ncurses versions, copy each
-  returned capability immediately, and document the ownership guarantees.
-  Exercise standout and overstrike output in a pseudo-terminal, including
-  missing and unknown `TERM`. This was a static finding.
+- [x] **Remove the fixed-size capability buffer** in [terminal.rs](src/terminal.rs).
+  The wrapper serializes ncurses lookups and copies each capability from
+  ncurses-owned storage. Verified standout and overstrike output for both
+  binaries in a macOS pseudo-terminal with xterm, dumb, unknown, and unset
+  `TERM` values.
 
 ## P2 — Calendar and date correctness
 
