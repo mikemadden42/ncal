@@ -2,6 +2,7 @@
 
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
+use std::sync::Mutex;
 
 #[link(name = "ncurses")]
 unsafe extern "C" {
@@ -21,18 +22,19 @@ pub enum Highlighter {
 impl Highlighter {
     /// The highlighter for the terminal named by `$TERM`.
     pub fn from_env() -> Self {
-        // The traditional buffer sizes; ncurses ignores the first one.
-        let mut entry: [c_char; 1024] = [0; 1024];
-        let mut strings: [c_char; 512] = [0; 512];
-        let mut area = strings.as_mut_ptr();
-        // SAFETY: the buffers outlive all uses, and tgetstr returns null or a
-        // terminated string, which is copied right away.
+        // Keep the current terminal and its strings stable across both lookups.
+        static TERMCAP: Mutex<()> = Mutex::new(());
+        let _guard = TERMCAP.lock().unwrap_or_else(|e| e.into_inner());
+
+        // SAFETY: ncurses ignores the entry buffer and reads TERM for a null
+        // name. A null tgetstr area leaves storage with ncurses. Copy each
+        // non-null, NUL-terminated result before the next ncurses call.
         unsafe {
-            if tgetent(entry.as_mut_ptr(), ptr::null()) != 1 {
+            if tgetent(ptr::null_mut(), ptr::null()) != 1 {
                 return Highlighter::Overstrike;
             }
-            let mut capability = |id: &CStr| {
-                let s = tgetstr(id.as_ptr(), &mut area);
+            let capability = |id: &CStr| {
+                let s = tgetstr(id.as_ptr(), ptr::null_mut());
                 (!s.is_null()).then(|| CStr::from_ptr(s).to_bytes().to_vec())
             };
             match (capability(c"so"), capability(c"se")) {
