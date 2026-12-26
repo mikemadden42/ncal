@@ -27,6 +27,18 @@ impl Reform {
         nd <= self.last_julian_day
     }
 
+    /// Return None for invalid fields, skipped dates, and years outside 0..=99999.
+    pub fn checked_day(self, date: Date) -> Option<i32> {
+        Date::try_new(date.y, date.m, date.d)?;
+        if date.y > 99999 {
+            return None;
+        }
+        let day = self.to_day(date);
+        (self.to_date(day) == date).then_some(day)
+    }
+
+    /// Convert a nominal date, including dates in a reform gap.
+    /// For user input, use [`Self::checked_day`].
     pub fn to_day(self, date: Date) -> i32 {
         let nd = julian_to_day(date);
         if self.is_julian(nd) {

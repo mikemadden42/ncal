@@ -44,8 +44,21 @@ of the original, build it and point the tests to it:
 mkdir -p target/reference
 cc -w -I$SRC -o target/reference/ncal $SRC/*.c -lncurses   # SRC=.../misc_cmds/ncal
 cp target/reference/ncal target/reference/cal
-NCAL_REFERENCE_DIR=$PWD/target/reference cargo test --release
+NCAL_REFERENCE_DIR=$PWD/target/reference cargo test --release --test cli matches_reference -- --ignored
 ```
+
+Terminal tests use `script(1)` (from util-linux on Linux). On Linux with
+`en_US.UTF-8` and `de_DE.UTF-8` installed, verify Easter ordering with
+`cargo test --test cli localized_easter_order -- --ignored`.
+
+## Library
+
+The public library exposes calendar arithmetic, Easter, country reforms, and
+the CLI entry point. Rendering, terminal access, and locale management are
+internal. Use `Date::try_new` to check field ranges and `Reform::checked_day`
+to verify a civil date under the selected calendar. Explicit CLI years span
+1–9999. Surrounding months span March 0 through December 99999. Arithmetic
+also accepts year 100000 for end-of-range calculations.
 
 ## Compatibility
 
@@ -64,6 +77,9 @@ deliberate exceptions:
 - `-J` stays Julian throughout the display range, including year 10000.
   Day-of-year numbering accounts for the Julian leap day in year zero.
 - `-H` rejects nonexistent dates, including September 3–13, 1752.
+- Numeric arguments and localized month names must be consumed in full.
+  Relative months accept one suffix letter. Debug dates require hyphens and
+  four-digit years. `-d` accepts one or two month digits.
 - Out-of-range numeric arguments are checked before conversion to 32 bits.
 - With an explicit year, `-m 3f 2024` and `3f 2024` both select March 2025.
   The suffix `p` selects the previous year. Without a year, both suffixes

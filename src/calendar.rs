@@ -11,8 +11,26 @@ pub struct Date {
 }
 
 impl Date {
+    /// Check the year and Julian month length. Use
+    /// [`crate::reform::Reform::checked_day`] for Gregorian leap rules and skipped dates.
+    /// Year 100000 is available for calculations past the last display month.
+    pub const fn try_new(y: i32, m: i32, d: i32) -> Option<Self> {
+        let days = match m {
+            2 if y % 4 == 0 => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            1..=12 => 31,
+            _ => return None,
+        };
+        if y < 0 || y > 100000 || d < 1 || d > days {
+            return None;
+        }
+        Some(Date { y, m, d })
+    }
+
+    /// Panics for fields outside the domain of [`Date::try_new`].
     pub const fn new(y: i32, m: i32, d: i32) -> Self {
-        Date { y, m, d }
+        Self::try_new(y, m, d).expect("invalid Julian date fields")
     }
 }
 
@@ -49,6 +67,10 @@ const SOME_MONDAY: i32 = InternalDate {
 
 impl InternalDate {
     const fn from_date(date: Date) -> Self {
+        assert!(
+            Date::try_new(date.y, date.m, date.d).is_some(),
+            "invalid Julian date fields"
+        );
         let (y, m) = if date.m > 2 {
             (date.y, date.m - 3)
         } else {
@@ -102,14 +124,14 @@ pub const fn gregorian_to_day(date: Date) -> i32 {
     InternalDate::from_date(date).gregorian_day()
 }
 
-/// Inverse of [`julian_to_day`].
+/// Inverse of [`julian_to_day`]. Panics outside Julian years 0..=100000.
 pub fn day_to_julian(nd: i32) -> Date {
     let (y, rest) = split_year(nd, InternalDate::julian_day);
     let (m, d) = split_month(rest, &MONTH_START);
     InternalDate { y, m, d }.to_date()
 }
 
-/// Inverse of [`gregorian_to_day`].
+/// Inverse of [`gregorian_to_day`]. Panics outside calendar years 0..=100000.
 pub fn day_to_gregorian(nd: i32) -> Date {
     let (y, rest) = split_year(nd, InternalDate::gregorian_day);
     let table = if y == LAST_JULIAN.y {
@@ -127,6 +149,11 @@ pub fn day_to_gregorian(nd: i32) -> Date {
 
 /// Find the internal year containing `nd`, and the day's offset in that year.
 fn split_year(nd: i32, to_day: fn(InternalDate) -> i32) -> (i32, i32) {
+    let last = to_day(InternalDate::from_date(Date::new(100000, 12, 31)));
+    assert!(
+        (-60..=last).contains(&nd),
+        "day outside supported calendar range"
+    );
     // The estimate is never too small, so search downwards.
     let mut y = nd / 365;
     loop {
@@ -146,13 +173,18 @@ fn split_month(rest: i32, table: &[i32; 12]) -> (i32, i32) {
 
 /// Weekday of a day number, from 0 (Monday) to 6 (Sunday).
 pub fn weekday(nd: i32) -> i32 {
-    (nd - SOME_MONDAY).rem_euclid(7)
+    (i64::from(nd) - i64::from(SOME_MONDAY)).rem_euclid(7) as i32
 }
 
 /// Week number of a day (Gregorian calendar). Weeks start on Monday, and week
-/// 1 is the first with at least four days in the new year.
+/// 1 is the first with at least four days in the new year. Supports years 1..=99999.
 pub fn week(nd: i32) -> i32 {
-    let mut y = day_to_gregorian(nd).y + 1;
+    let year = day_to_gregorian(nd).y;
+    assert!(
+        (1..=99999).contains(&year),
+        "week requires a year in 1..=99999"
+    );
+    let mut y = year + 1;
     while nd < first_week(y) {
         y -= 1;
     }

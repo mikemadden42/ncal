@@ -195,6 +195,17 @@ fn day_first() -> bool {
     target_os = "dragonfly"
 )))]
 fn day_first() -> bool {
+    // D_FMT describes the locale's numeric date, including year-first formats.
+    // SAFETY: copy the comparison result while the locale is stable.
+    let format = unsafe { CStr::from_ptr(libc::nl_langinfo(libc::D_FMT)) };
+    for directive in format.to_bytes().split(|&byte| byte == b'%').skip(1) {
+        let code = directive.strip_prefix(b"O").unwrap_or(directive).first();
+        match code {
+            Some(b'd' | b'e') => return true,
+            Some(b'm' | b'b' | b'B' | b'h' | b'D' | b'F') => return false,
+            _ => {}
+        }
+    }
     false
 }
 
@@ -215,7 +226,8 @@ pub fn parse_month_name(s: &[u8]) -> Option<i32> {
         let mut tm = zeroed_tm();
         // SAFETY: both strings are NUL-terminated and tm is initialized.
         let end = unsafe { libc::strptime(s.as_ptr(), format.as_ptr(), &mut tm) };
-        (!end.is_null()).then_some(tm.tm_mon + 1)
+        // SAFETY: success points into the NUL-terminated input, possibly at its end.
+        (!end.is_null() && unsafe { *end == 0 }).then_some(tm.tm_mon + 1)
     })
 }
 

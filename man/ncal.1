@@ -80,11 +80,14 @@ The options are as follows:
 .It Fl h
 Turns off highlighting of today.
 .It Fl J
-Display Julian Calendar, if combined with the
-.Fl e
-option, display date of Easter according to the Julian Calendar.
+Display the Julian calendar.
+For Orthodox Easter, show the date in the Julian calendar.
+Western Easter from 1583 onward is always displayed in the Gregorian calendar.
 .It Fl e
-Display date of Easter (for western churches).
+Display the date of Western Easter from 1583 onward.
+For earlier years, use the Orthodox calculation with the same calendar
+selection as
+.Fl o .
 .It Fl j
 Display Julian days (days one-based, numbered from January 1).
 .It Fl m Ar month

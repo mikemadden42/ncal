@@ -35,7 +35,8 @@ pub fn main() -> ExitCode {
     let args: Vec<Vec<u8>> = args.collect();
     let progname = argv0.rsplit(|&b| b == b'/').next().unwrap_or(&argv0);
 
-    if let Err(reason) = locale::init() {
+    static LOCALE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    if let Err(reason) = LOCALE.get_or_init(locale::init) {
         complain(progname, format!("setlocale: {reason}").as_bytes());
     }
 
@@ -96,68 +97,155 @@ fn value_error<T>(message: &str) -> Result<T, Error> {
     Err(Error::Value(message.into()))
 }
 
-/// Write the output for the given arguments (excluding the program name).
-fn run(mut layout: Layout, args: &[Vec<u8>], out: &mut impl Write) -> Result<(), Error> {
-    let country = reform::by_locale(&locale::time_locale());
-    let mut reform = country.reform();
-    let mut julian_calendar = false;
-    let mut day_of_year = false;
-    let mut whole_year = false;
-    let mut weeks = false;
-    let mut show_easter = false;
-    let mut orthodox = false;
-    let mut no_highlight = false;
-    let mut three_months = false;
-    let mut before: Option<i32> = None;
-    let mut after: Option<i32> = None;
-    let mut month_option: Option<&[u8]> = None;
-    let mut current_month: Option<&[u8]> = None;
-    let mut highlight_date: Option<&[u8]> = None;
+struct Flags<'a> {
+    layout: Layout,
+    reform: Reform,
+    julian_calendar: bool,
+    day_of_year: bool,
+    whole_year: bool,
+    weeks: bool,
+    show_easter: bool,
+    orthodox: bool,
+    no_highlight: bool,
+    three_months: bool,
+    before: Option<i32>,
+    after: Option<i32>,
+    month_option: Option<&'a [u8]>,
+    current_month: Option<(i32, i32)>,
+    highlight_date: Option<Date>,
+}
 
+enum Request {
+    Easter {
+        year: i32,
+        julian_calendar: bool,
+        orthodox: bool,
+    },
+    Months {
+        first: MonthIndex,
+        last: MonthIndex,
+        style: Style,
+        highlight_date: Option<Date>,
+        no_highlight: bool,
+    },
+}
+
+fn run(layout: Layout, args: &[Vec<u8>], out: &mut impl Write) -> Result<(), Error> {
+    let country = reform::by_locale(&locale::time_locale());
     let mut options = Options::new(args);
+    let Some(flags) = parse_options(layout, country, &mut options)? else {
+        return Ok(out.write_all(&country_table(country))?);
+    };
+    match resolve(flags, options.operands())? {
+        Request::Easter {
+            year,
+            julian_calendar,
+            orthodox,
+        } => out.write_all(&easter_line(year, julian_calendar, orthodox))?,
+        Request::Months {
+            first,
+            last,
+            mut style,
+            highlight_date,
+            no_highlight,
+        } => {
+            if !no_highlight && io::stdout().is_terminal() {
+                let date = highlight_date.unwrap_or_else(locale::today);
+                style.highlight = Some((Reform::BRITISH.to_day(date), Highlighter::from_env()));
+            }
+            render::months(out, first, last, &style)?;
+        }
+    }
+    Ok(())
+}
+
+/// -p terminates option processing immediately and requests the country table.
+fn parse_options<'a>(
+    layout: Layout,
+    country: &Country,
+    options: &mut Options<'a>,
+) -> Result<Option<Flags<'a>>, Error> {
+    let mut flags = Flags {
+        layout,
+        reform: country.reform(),
+        julian_calendar: false,
+        day_of_year: false,
+        whole_year: false,
+        weeks: false,
+        show_easter: false,
+        orthodox: false,
+        no_highlight: false,
+        three_months: false,
+        before: None,
+        after: None,
+        month_option: None,
+        current_month: None,
+        highlight_date: None,
+    };
     while let Some((option, value)) = options.next(b"3A:B:Cd:eH:hjJm:Nops:wy")? {
         match option {
-            b'3' => three_months = true,
-            b'A' if after.is_some() => return value_error("Double -A specified"),
-            b'A' => after = Some(parse_count(value, "-A")?),
-            b'B' if before.is_some() => return value_error("Double -B specified"),
-            b'B' => before = Some(parse_count(value, "-B")?),
-            b'C' => layout = Layout::Cal,
-            b'N' => layout = Layout::Ncal,
-            b'd' => current_month = Some(value),
-            b'H' => highlight_date = Some(value),
-            b'h' => no_highlight = true,
-            b'j' => day_of_year = true,
-            b'm' if month_option.is_some() => return value_error("Double -m specified"),
-            b'm' => month_option = Some(value),
-            b'y' => whole_year = true,
+            b'3' => flags.three_months = true,
+            b'A' if flags.after.is_some() => return value_error("Double -A specified"),
+            b'A' => flags.after = Some(parse_count(value, "-A")?),
+            b'B' if flags.before.is_some() => return value_error("Double -B specified"),
+            b'B' => flags.before = Some(parse_count(value, "-B")?),
+            b'C' => flags.layout = Layout::Cal,
+            b'N' => flags.layout = Layout::Ncal,
+            b'd' => flags.current_month = Some(parse_current_month(value)?),
+            b'H' => flags.highlight_date = Some(parse_date(value)?),
+            b'h' => flags.no_highlight = true,
+            b'j' => flags.day_of_year = true,
+            b'm' if flags.month_option.is_some() => return value_error("Double -m specified"),
+            b'm' => flags.month_option = Some(value),
+            b'y' => flags.whole_year = true,
             // The others are for ncal only.
-            _ if layout == Layout::Cal => return Err(Error::Usage),
+            _ if flags.layout == Layout::Cal => return Err(Error::Usage),
             b'J' => {
-                reform = Reform::NEVER;
-                julian_calendar = true;
+                flags.reform = Reform::NEVER;
+                flags.julian_calendar = true;
             }
-            b'e' => show_easter = true,
+            b'e' => flags.show_easter = true,
             b'o' => {
-                show_easter = true;
-                orthodox = true;
+                flags.show_easter = true;
+                flags.orthodox = true;
             }
-            b'p' => return Ok(out.write_all(&country_table(country))?),
+            b'p' => return Ok(None),
             b's' => {
-                reform = reform::by_code(value)
+                flags.reform = reform::by_code(value)
                     .ok_or_else(|| Error::Value([value, b": invalid country code"].concat()))?
                     .reform();
             }
-            b'w' => weeks = true,
+            b'w' => flags.weeks = true,
             _ => unreachable!("option not in the option string"),
         }
     }
 
+    Ok(Some(flags))
+}
+
+fn resolve(flags: Flags<'_>, operands: &[Vec<u8>]) -> Result<Request, Error> {
+    let Flags {
+        layout,
+        reform,
+        julian_calendar,
+        day_of_year,
+        whole_year,
+        weeks,
+        show_easter,
+        orthodox,
+        no_highlight,
+        three_months,
+        before,
+        after,
+        month_option,
+        current_month,
+        highlight_date,
+    } = flags;
     // `m` is the month that a relative month is compared to.
-    let (y, m, given_year, given_month) = match options.operands() {
+    let (y, m, given_year, given_month) = match operands {
         [] => {
             let (y, m) = match current_month {
-                Some(arg) => parse_current_month(arg)?,
+                Some(date) => date,
                 None => {
                     let today = locale::today();
                     (today.y, today.m)
@@ -197,10 +285,15 @@ fn run(mut layout: Layout, args: &[Vec<u8>], out: &mut impl Write) -> Result<(),
         return value_error("-y together a -A or -B is not supported.");
     }
 
-    let highlight_date = highlight_date.map(parse_date).transpose()?;
-
     if show_easter {
-        return Ok(out.write_all(&easter_line(y, julian_calendar, orthodox))?);
+        if !(1..=9999).contains(&y) {
+            return value_error("Easter year not in range 1..9999");
+        }
+        return Ok(Request::Easter {
+            year: y,
+            julian_calendar,
+            orthodox,
+        });
     }
 
     let (m, default_before, default_after) = if whole_year || (given_year && !one_month) {
@@ -217,10 +310,6 @@ fn run(mut layout: Layout, args: &[Vec<u8>], out: &mut impl Write) -> Result<(),
         return value_error("months not in range 0-03..99999-12");
     }
 
-    let highlight = (!no_highlight && io::stdout().is_terminal()).then(|| {
-        let date = highlight_date.unwrap_or_else(locale::today);
-        (Reform::BRITISH.to_day(date), Highlighter::from_env())
-    });
     let style = Style {
         layout,
         reform: match layout {
@@ -229,9 +318,15 @@ fn run(mut layout: Layout, args: &[Vec<u8>], out: &mut impl Write) -> Result<(),
         },
         day_of_year,
         weeks,
-        highlight,
+        highlight: None,
     };
-    Ok(render::months(out, first, last, &style)?)
+    Ok(Request::Months {
+        first,
+        last,
+        style,
+        highlight_date,
+        no_highlight,
+    })
 }
 
 fn easter_line(y: i32, julian_calendar: bool, orthodox: bool) -> Vec<u8> {
@@ -274,14 +369,14 @@ fn country_table(default: &Country) -> Vec<u8> {
 /// The number of a `-A` or `-B` option.
 fn parse_count(s: &[u8], option: &str) -> Result<i32, Error> {
     match parse_int(s) {
-        Some((n, _)) if (1..=i64::from(i32::MAX)).contains(&n) => Ok(n as i32),
+        Some((n, b"")) if (1..=i64::from(i32::MAX)).contains(&n) => Ok(n as i32),
         _ => value_error(&format!("Argument to {option} must be positive")),
     }
 }
 
 fn parse_year(s: &[u8]) -> Result<i32, Error> {
     match parse_int(s) {
-        Some((y, _)) if (1..=9999).contains(&y) => Ok(y as i32),
+        Some((y, b"")) if (1..=9999).contains(&y) => Ok(y as i32),
         _ => Err(Error::Value(
             [b"year `", s, b"' not in range 1..9999"].concat(),
         )),
@@ -298,8 +393,8 @@ fn parse_month(s: &[u8], y: i32, m: i32) -> Result<(i32, i32), Error> {
             let reference = if m == 0 { n } else { m };
             match suffix {
                 b"" => Some((y, n)),
-                [b'f' | b'F', ..] => Some((y + i32::from(n <= reference), n)),
-                [b'p' | b'P', ..] => Some((y - i32::from(n >= reference), n)),
+                [b'f' | b'F'] => Some((y + i32::from(n <= reference), n)),
+                [b'p' | b'P'] => Some((y - i32::from(n >= reference), n)),
                 _ => None,
             }
         }
@@ -310,31 +405,40 @@ fn parse_month(s: &[u8], y: i32, m: i32) -> Result<(i32, i32), Error> {
         .ok_or_else(|| Error::Value([s, b" is neither a month number (1..12) nor a name"].concat()))
 }
 
-/// The number at a fixed position in a date.
-fn parse_field(s: &[u8], at: usize, max: i64) -> Option<i32> {
-    let (n, _) = parse_int(s.get(at..)?)?;
-    (1..=max).contains(&n).then_some(n as i32)
+fn field(s: &[u8]) -> Option<i32> {
+    if s.is_empty() || !s.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(
+        s.iter()
+            .fold(0, |n, digit| n * 10 + i32::from(digit - b'0')),
+    )
 }
 
-/// Parse the `yyyy-mm` of `-d`.
+fn year_month(s: &[u8]) -> Option<(i32, i32)> {
+    if !matches!(s.len(), 6 | 7) || s[4] != b'-' {
+        return None;
+    }
+    let year = field(&s[..4])?;
+    let month = field(&s[5..])?;
+    (year > 0 && (1..=12).contains(&month)).then_some((year, month))
+}
+
 fn parse_current_month(s: &[u8]) -> Result<(i32, i32), Error> {
-    parse_field(s, 0, 9999)
-        .zip(parse_field(s, 5, 12))
-        .ok_or_else(|| Error::Value([s, b": invalid month, expected yyyy-mm"].concat()))
+    year_month(s).ok_or_else(|| Error::Value([s, b": invalid month, expected yyyy-mm"].concat()))
 }
 
-/// Parse the `yyyy-mm-dd` of `-H`.
 fn parse_date(s: &[u8]) -> Result<Date, Error> {
     let date = || {
-        Some(Date::new(
-            parse_field(s, 0, 9999)?,
-            parse_field(s, 5, 12)?,
-            parse_field(s, 8, 31)?,
-        ))
+        if s.len() != 10 || s[7] != b'-' {
+            return None;
+        }
+        let (y, m) = year_month(&s[..7])?;
+        let date = Date::try_new(y, m, field(&s[8..])?)?;
+        Reform::BRITISH.checked_day(date)?;
+        Some(date)
     };
-    date()
-        .filter(|&d| Reform::BRITISH.to_date(Reform::BRITISH.to_day(d)) == d)
-        .ok_or_else(|| Error::Value([s, b": invalid date, expected yyyy-mm-dd"].concat()))
+    date().ok_or_else(|| Error::Value([s, b": invalid date, expected yyyy-mm-dd"].concat()))
 }
 
 /// Parse a leading decimal number like strtol(3): skip white space, and
