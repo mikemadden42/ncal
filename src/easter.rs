@@ -3,7 +3,12 @@
 use crate::calendar::{Date, julian_to_day, weekday};
 
 /// Easter Sunday of the western churches, in the Gregorian calendar.
+/// Supported years are 1583 through 99999.
 pub fn western(y: i32) -> Date {
+    assert!(
+        (1583..=99999).contains(&y),
+        "Western Easter requires years 1583..=99999"
+    );
     let n = y % 19;
     let c = y / 100;
     let k = (c - 17) / 25;
@@ -16,7 +21,12 @@ pub fn western(y: i32) -> Date {
 }
 
 /// Day number of Easter Sunday of the orthodox churches.
+/// Supported years are 0 through 99999.
 pub fn orthodox(y: i32) -> i32 {
+    assert!(
+        (0..=99999).contains(&y),
+        "Orthodox Easter requires years 0..=99999"
+    );
     /// Easter limits in the 19-year metonic cycle: 21 to 31 are in March,
     /// 1 to 18 in April. Easter is the first Sunday after the limit.
     const LIMITS: [i32; 19] = [

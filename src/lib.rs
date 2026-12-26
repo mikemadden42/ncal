@@ -5,14 +5,13 @@
 //!
 //! * [`calendar`] and [`easter`] are pure date arithmetic (C: libcalendar).
 //! * [`reform`] knows when each country left the Julian calendar.
-//! * [`render`] lays out months and years.
-//! * [`locale`] wraps the C library, and [`terminal`] the terminal database.
-//! * [`cli`] parses arguments and ties everything together.
+//! * [`cli::main`] is the process entry point. It adopts the environment
+//!   locale at startup. Keep locale and terminal operations inside the CLI.
 
 pub mod calendar;
 pub mod cli;
 pub mod easter;
-pub mod locale;
+mod locale;
 pub mod reform;
-pub mod render;
-pub mod terminal;
+mod render;
+mod terminal;

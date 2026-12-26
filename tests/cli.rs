@@ -124,6 +124,13 @@ fn wide_characters_take_two_columns() {
 
 #[test]
 fn easter() {
+    check(NCAL, &["-Je", "2024"], "March 31 2024\n");
+    for flags in ["-e", "-Je"] {
+        assert_eq!(
+            run(NCAL, "C", &[flags, "1500"]).stdout,
+            run(NCAL, "C", &["-o", "1500"]).stdout
+        );
+    }
     check(NCAL, &["-e", "2024"], "March 31 2024\n");
     check(NCAL, &["-o", "2024"], "May  5 2024\n");
     check(NCAL, &["-Jo", "2024"], "April 22 2024\n");
@@ -148,23 +155,47 @@ fn errors() {
 /// Compares against the original C programs, when `NCAL_REFERENCE_DIR` names a
 /// directory with `ncal` and `cal` built from them (see README.md).
 #[test]
+#[ignore = "requires NCAL_REFERENCE_DIR with the C binaries"]
 fn matches_reference() {
-    let Ok(dir) = std::env::var("NCAL_REFERENCE_DIR") else {
-        eprintln!("NCAL_REFERENCE_DIR not set, skipping");
-        return;
-    };
+    let dir = std::env::var("NCAL_REFERENCE_DIR").expect("set NCAL_REFERENCE_DIR");
     let compare = |name: &str, locale: &str, args: &[&str]| {
-        let ours = run(if name == "cal" { CAL } else { NCAL }, locale, args);
-        let theirs = run(&format!("{dir}/{name}"), locale, args);
+        use std::os::unix::process::CommandExt;
+        // getopt uses argv[0] in diagnostics. Give both executables the same name.
+        let invoke = |path: &str| {
+            Command::new(path)
+                .arg0(name)
+                .args(args)
+                .env("LC_ALL", locale)
+                .output()
+                .unwrap()
+        };
+        let ours = invoke(if name == "cal" { CAL } else { NCAL });
+        let theirs = invoke(&format!("{dir}/{name}"));
         let context = format!("LC_ALL={locale} {name} {args:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&ours.stdout),
-            String::from_utf8_lossy(&theirs.stdout),
-            "{context}"
-        );
-        assert_eq!(ours.status.code(), theirs.status.code(), "{context}");
+        assert_eq!(ours.status, theirs.status, "{context}");
+        assert_eq!(ours.stdout, theirs.stdout, "stdout {context}");
+        assert_eq!(ours.stderr, theirs.stderr, "stderr {context}");
     };
-
+    for args in [
+        &["-Z"][..],
+        &["-A"],
+        &["-s", "XX"],
+        &["-3", "-y"],
+        &["13", "2024"],
+        &["0"],
+        &["-e", "2", "2024"],
+    ] {
+        compare("ncal", "C", args);
+    }
+    compare("cal", "C", &["-w"]);
+    let available = Command::new("locale").arg("-a").output().unwrap();
+    if available
+        .stdout
+        .split(|&b| b == b'\n')
+        .any(|l| l == b"de_DE.ISO8859-1")
+    {
+        compare("ncal", "de_DE.ISO8859-1", &["3", "2024"]);
+    }
     let years = (1..=9999).step_by(97).chain([
         4, 100, 1582, 1583, 1584, 1700, 1752, 1753, 1900, 1918, 1924, 2000, 9998, 9999,
     ]);
@@ -341,5 +372,115 @@ fn mixed_locale_preserves_utf8_weekdays() {
                 .to_owned()
         };
         assert_eq!(header(output.stdout), header(expected.stdout), "{locale}");
+    }
+}
+
+#[test]
+fn option_order_and_layout_switches() {
+    check_error(CAL, &["-wN"], "Usage:");
+    check_error(NCAL, &["-Cw"], "Usage:");
+    for (bin, flags, expected, args) in [
+        (CAL, "-Nw", NCAL, "-w"),
+        (NCAL, "-wC", CAL, "-C"),
+        (NCAL, "-CN", NCAL, "-N"),
+        (NCAL, "-JsGB", NCAL, "-sGB"),
+    ] {
+        let actual = run(bin, "C", &[flags, "3", "2024"]);
+        assert!(actual.status.success(), "{flags}");
+        assert_eq!(
+            actual.stdout,
+            run(expected, "C", &[args, "3", "2024"]).stdout
+        );
+    }
+    assert_eq!(
+        run(NCAL, "C", &["-sGB", "-J", "3", "2024"]).stdout,
+        run(NCAL, "C", &["-J", "3", "2024"]).stdout
+    );
+    assert_eq!(
+        run(NCAL, "C", &["-pZ"]).stdout,
+        run(NCAL, "C", &["-p"]).stdout
+    );
+}
+
+#[test]
+fn reject_partial_arguments() {
+    for args in [
+        &["-d", "2024x02junk"][..],
+        &["-d", "2024-02junk", "2024"],
+        &["-H", "2024x02-12"],
+        &["-H", "2024-02-12x"],
+        &["-m", "5foo", "2024"],
+        &["Mayhem", "2024"],
+        &["2024x"],
+        &["-A1x"],
+        &["-B2x"],
+    ] {
+        assert_eq!(run(NCAL, "C", args).status.code(), Some(64), "{args:?}");
+    }
+    assert_eq!(titles(&["-d", "2020-2"]), "February 2020");
+    assert_eq!(titles(&["Feb", "2020"]), "February 2020");
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn terminal_highlighting() {
+    for bin in [NCAL, CAL] {
+        let args = ["-H", "2024-02-15", "2", "2024"];
+        let plain = String::from_utf8(run(bin, "C", &args).stdout).unwrap();
+        assert!(!plain.contains(['\x1b', '\x08']));
+        for disabled in [false, true] {
+            // script(1) supplies a real terminal to the child.
+            let mut command = Command::new("script");
+            #[cfg(target_vendor = "apple")]
+            command.args(["-q", "/dev/null", bin]);
+            #[cfg(target_os = "linux")]
+            command
+                .args([
+                    "-qec",
+                    r#""$CAL_BIN" $CAL_FLAGS -H 2024-02-15 2 2024"#,
+                    "/dev/null",
+                ])
+                .env("CAL_BIN", bin)
+                .env("CAL_FLAGS", if disabled { "-h" } else { "" });
+            #[cfg(target_vendor = "apple")]
+            {
+                if disabled {
+                    command.arg("-h");
+                }
+                command.args(args);
+            }
+            let output = command
+                .env("LC_ALL", "C")
+                .env("TERM", "xterm")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let captured = String::from_utf8(output.stdout)
+                .unwrap()
+                .replace("\r\n", "\n");
+            // BSD script may echo the EOF sent to the child's stdin.
+            let text = captured.strip_prefix("^D\x08\x08").unwrap_or(&captured);
+            let expected = if disabled {
+                plain.clone()
+            } else {
+                plain.replace("15", "\x1b[7m15\x1b[27m")
+            };
+            assert_eq!(text, expected);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires en_US.UTF-8 and de_DE.UTF-8"]
+fn localized_easter_order() {
+    for (locale, expected) in [
+        ("en_US.UTF-8", "March 31 2024\n"),
+        ("de_DE.UTF-8", "31 März 2024\n"),
+    ] {
+        let output = run(NCAL, locale, &["-e", "2024"]);
+        assert!(output.status.success(), "{locale}");
+        assert!(output.stderr.is_empty(), "{locale}");
+        assert_eq!(output.stdout, expected.as_bytes());
     }
 }

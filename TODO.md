@@ -38,52 +38,28 @@ README and update the manual where user-visible semantics change.
 
 ## P3 — Parsing, documentation, and portability
 
-- [ ] **Check complete arguments** in [cli.rs](src/cli.rs) and
-  [locale.rs](src/locale.rs). `ncal -d 2024x02junk`, `ncal -m 5foo 2024`,
-  and `ncal Mayhem 2024` currently succeed. Validate date separators and
-  trailing text. Preserve the tested single-digit month form `2020-2`.
-  Decide how strictly to match C for numeric suffixes and partial
-  `strptime` matches. Test the chosen behavior explicitly.
-- [ ] **Correct the Easter options in [ncal.1](man/ncal.1)**. All three
-  implementations show March 31 for both `-e 2024` and `-Je 2024`.
-  `-o 2024` shows May 5 and `-Jo 2024` shows April 22. Explain how
-  Julian output interacts with Orthodox Easter and the pre-1583 rule.
-- [ ] **Respect local Easter date order on Linux** in [locale.rs](src/locale.rs).
-  The fallback for platforms without BSD's `D_MD_ORDER` always chooses
-  month-first output. Verify day-first and month-first locales on Linux.
-  The review covered this path by source inspection only.
+- [x] Validate complete arguments, including month names, numeric suffixes,
+  and debug dates. Keep single-digit months for `-d`.
+- [x] Document Western and Orthodox Easter and the pre-1583 rule.
+- [x] Use locale date order on Linux and test US and German dates in native CI.
 
 ## P3 — Library and maintainability
 
-- [ ] **Define the supported public API** in [lib.rs](src/lib.rs). Review
-  whether locale initialization and terminal database access should be
-  public. Account for concurrent callers and the lifetime of process-global
-  C state. Keep implementation details private where possible.
-- [ ] **Define and enforce date domains** in [calendar.rs](src/calendar.rs),
-  [reform.rs](src/reform.rs), and [cli.rs](src/cli.rs). Explicit years span
-  1–9999, while surrounding months span March 0–December 99999.
-  `Date::new` permits month 13, which can panic during conversion.
-  Provide checked construction or document and enforce preconditions at
-  public entry points.
-- [ ] **Separate option parsing, request validation, and execution** in
-  [cli.rs](src/cli.rs). Cover order-sensitive options and layout switches
-  with tests before restructuring `run`.
+- [x] Keep locale, terminal, and rendering internals private. Initialize the
+  process locale once and serialize terminal lookups.
+- [x] Add checked date construction and reform-aware validation. Document
+  CLI, display, and arithmetic bounds.
+- [x] Separate option parsing, request validation, and execution. Cover
+  order-sensitive options and layout switches.
 
 ## P3 — Regression tests and reference comparisons
 
-- [ ] Make the optional C comparison visibly skipped when
-  `NCAL_REFERENCE_DIR` is absent. The current early return counts as a pass.
-- [ ] Compare stdout as raw bytes in [tests/cli.rs](tests/cli.rs). Reserve
-  lossy decoding for failure diagnostics. Include non-UTF-8 locales when
-  available.
-- [ ] Compare stderr and exit status for invalid options, missing arguments,
-  bad values, and usage errors. Account for executable paths and documented
-  diagnostic differences.
-- [ ] Retain automated coverage of all 34 country reforms, ISO week boundaries,
-  and Easter range and weekday invariants. Add the regression cases above
-  alongside their fixes.
-- [ ] Exercise actual terminal output with highlighting enabled, disabled,
-  and redirected. Check cell alignment in both layouts.
+- [x] Mark the optional C comparison ignored and document explicit invocation.
+- [x] Compare raw output bytes, including a Latin-1 locale when available.
+- [x] Compare stderr and exit status with a common executable name.
+- [x] Exercise all country reforms, ISO week boundaries, and Easter invariants.
+- [x] Verify terminal highlighting, disabled highlighting, and redirected
+  output in both layouts.
 
 ## Review baseline and verification
 
@@ -102,6 +78,6 @@ Use the [README](README.md#testing) to build the newer C reference, then run
 
 ```sh
 cargo test --offline
-NCAL_REFERENCE_DIR="$PWD/target/reference" cargo test --release --offline
+NCAL_REFERENCE_DIR="$PWD/target/reference" cargo test --release --offline --test cli matches_reference -- --ignored
 cargo clippy --offline --all-targets -- -D warnings
 ```
