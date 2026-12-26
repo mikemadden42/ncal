@@ -51,10 +51,10 @@ impl Style {
     }
 
     /// Width of a month, excluding the gap between months.
-    fn month_width(&self) -> usize {
+    fn month_width(&self, label_width: usize) -> usize {
         match self.layout {
             // Seven days; the first one has no leading blank.
-            Layout::Cal => 7 * self.cell_width() - 1,
+            Layout::Cal => 7 * self.cell_width().max(label_width + 1) - 1,
             // Up to six weeks.
             Layout::Ncal => 6 * self.cell_width(),
         }
@@ -99,7 +99,7 @@ impl<'a> Month<'a> {
     }
 
     /// The cells of some days, blank for those before the month.
-    fn cells(&self, days: impl Iterator<Item = i32>) -> Text {
+    fn cells(&self, days: impl Iterator<Item = i32>, extra: usize) -> Text {
         let mut line = Text::default();
         for nd in days {
             let cell = if nd < self.first {
@@ -109,7 +109,8 @@ impl<'a> Month<'a> {
             } else {
                 self.style.cell(self.style.reform.to_date(nd).d)
             };
-            line.width += cell.len();
+            line.bytes.extend(iter::repeat_n(b' ', extra));
+            line.width += extra + cell.len();
             match &self.style.highlight {
                 Some((day, highlighter)) if *day == nd && nd >= self.first => {
                     // Keep the separating blank as it is.
@@ -129,7 +130,7 @@ impl<'a> Month<'a> {
 
     /// The days of a weekday, from 0 (Monday), for `ncal`.
     fn weekday_line(&self, wd: i32) -> Text {
-        self.cells((self.first_monday() + wd..self.end).step_by(7))
+        self.cells((self.first_monday() + wd..self.end).step_by(7), 0)
     }
 
     /// The week numbers for `ncal`, blank for Julian weeks.
@@ -148,10 +149,10 @@ impl<'a> Month<'a> {
     }
 
     /// The days of a week, counted from 0, for `cal`.
-    fn week_line(&self, i: i32) -> Text {
+    fn week_line(&self, i: i32, extra: usize) -> Text {
         let first_sunday = self.first - (weekday(self.first) + 1) % 7;
         let sunday = first_sunday + 7 * i;
-        let mut line = self.cells(sunday..self.end.min(sunday + 7));
+        let mut line = self.cells(sunday..self.end.min(sunday + 7), extra);
         if !line.bytes.is_empty() {
             // The first column has no separating blank.
             line.bytes.remove(0);
@@ -199,8 +200,10 @@ pub fn months(
     style: &Style,
 ) -> io::Result<()> {
     let per_row = style.months_per_row();
-    let width = style.month_width();
     let weekdays = locale::weekday_names();
+    let label_width = weekdays[0].width;
+    let width = style.month_width(label_width);
+    let extra = (label_width + 1).saturating_sub(style.cell_width());
 
     // With at least one full row, starting where a row would start in a whole
     // year, years are shown above the months. Otherwise they follow each name.
@@ -211,6 +214,26 @@ pub fn months(
     for start in (first.0..=last.0).step_by(per_row) {
         let row: Vec<MonthIndex> = (start..=last.0).take(per_row).map(MonthIndex).collect();
         let year = row[0].year();
+        let titles: Vec<_> = row
+            .iter()
+            .map(|index| {
+                let mut title = locale::month_name(index.month());
+                if !year_above {
+                    let year = format!(" {}", index.year());
+                    title.width += year.len();
+                    title.bytes.extend(year.bytes());
+                }
+                title
+            })
+            .collect();
+        // Use the same expanded column width for headings and dates.
+        let title_gap = usize::from(style.layout == Layout::Ncal && row.len() > 1);
+        let width = titles
+            .iter()
+            .map(|title| title.width + title_gap)
+            .max()
+            .unwrap()
+            .max(width);
         let mut lines = Lines {
             buf: Vec::new(),
             width,
@@ -231,33 +254,27 @@ pub fn months(
             year_shown = Some(year);
         }
 
-        let titles = row.iter().map(|index| {
-            let mut title = locale::month_name(index.month());
-            if !year_above {
-                let year = format!(" {}", index.year());
-                title.width += year.len();
-                title.bytes.extend(year.bytes());
-            }
-            title
-        });
         let months: Vec<Month> = row.iter().map(|&i| Month::new(i, style)).collect();
 
         match style.layout {
             Layout::Cal => {
-                lines.push(b"", titles.map(|title| center(title, width)));
+                lines.push(b"", titles.into_iter().map(|title| center(title, width)));
                 let header = cal_header(&weekdays, style);
                 lines.push(b"", iter::repeat_n(header, row.len()));
                 for i in 0..6 {
-                    lines.push(b"", months.iter().map(|m| m.week_line(i)));
+                    lines.push(b"", months.iter().map(|m| m.week_line(i, extra)));
                 }
             }
             Layout::Ncal => {
-                lines.push(b"    ", titles);
+                lines.push(&vec![b' '; label_width + 2], titles);
                 for (wd, name) in (0..).zip(&weekdays) {
                     lines.push(&name.bytes, months.iter().map(|m| m.weekday_line(wd)));
                 }
                 if style.weeks {
-                    lines.push(b"  ", months.iter().map(Month::week_numbers));
+                    lines.push(
+                        &vec![b' '; label_width],
+                        months.iter().map(Month::week_numbers),
+                    );
                 }
             }
         }
@@ -270,7 +287,7 @@ pub fn months(
 fn cal_header(weekdays: &[Text; 7], style: &Style) -> Text {
     let mut header = Text::default();
     for (i, name) in weekdays.iter().cycle().skip(6).take(7).enumerate() {
-        let blanks = style.cell_width() - 2 - usize::from(i == 0);
+        let blanks = style.cell_width().max(name.width + 1) - name.width - usize::from(i == 0);
         header.bytes.extend(iter::repeat_n(b' ', blanks));
         header.bytes.extend(&name.bytes);
         header.width += blanks + name.width;

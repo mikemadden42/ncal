@@ -98,6 +98,11 @@ or
 .Ql p
 to indicate the following or preceding month of that number,
 respectively.
+With an explicit year, these suffixes select the following or preceding
+year in both positional and
+.Fl m
+forms.
+Without a year, they are relative to the current month.
 .It Fl o
 Display date of Orthodox Easter (Greek and Russian
 Orthodox Churches).
@@ -147,6 +152,8 @@ as the current date (for debugging of date selection).
 Use
 .Ar yyyy-mm-dd
 as the current date (for debugging of highlighting).
+The date must exist in the British calendar, which skipped September 3
+through 13 in 1752.
 .El
 .Pp
 A single parameter specifies the year (1\(en9999) to be displayed;

@@ -8,3 +8,4 @@ default-run = "ncal"
 
 [dependencies]
 libc = "0.2"
+unicode-width = "0.2"

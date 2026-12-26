@@ -10,7 +10,9 @@ pub struct Reform {
 
 impl Reform {
     /// The calendar is Julian for all supported years.
-    pub const NEVER: Reform = Reform::after(Date::new(10000, 1, 1));
+    pub const NEVER: Reform = Reform {
+        last_julian_day: i32::MAX,
+    };
     /// The switch in Great Britain and her colonies, always used by `cal`.
     pub const BRITISH: Reform = Reform::after(Date::new(1752, 9, 2));
 

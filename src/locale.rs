@@ -10,6 +10,7 @@ use std::ptr;
 use libc::{size_t, tm, wchar_t};
 
 use crate::calendar::Date;
+use unicode_width::UnicodeWidthStr;
 
 #[cfg(target_vendor = "apple")]
 #[allow(non_camel_case_types)]
@@ -87,34 +88,78 @@ pub fn month_name(m: i32) -> Text {
     }
     let bytes = to_multibyte(&wide).unwrap_or(name);
     Text {
-        width: display_width(&wide).unwrap_or(bytes.len()),
+        width: std::str::from_utf8(&bytes)
+            .map(UnicodeWidthStr::width)
+            .unwrap_or_else(|_| display_width(&wide).unwrap_or(bytes.len())),
         bytes,
     }
 }
 
-/// Names of the weekdays from Monday to Sunday, cut or padded to two columns.
+/// Keep the usual two-column abbreviations when they distinguish all seven days.
 pub fn weekday_names() -> [Text; 7] {
+    let abbreviated = weekday_labels(c"%a", true);
+    let mut labels = if distinct(&abbreviated) {
+        abbreviated
+    } else {
+        let longer = weekday_labels(c"%a", false);
+        if distinct(&longer) {
+            longer
+        } else {
+            weekday_labels(c"%A", false)
+        }
+    };
+    let width = labels.iter().map(|label| label.width).max().unwrap().max(2);
+    for label in &mut labels {
+        label
+            .bytes
+            .splice(..0, std::iter::repeat_n(b' ', width - label.width));
+        label.width = width;
+    }
+    labels
+}
+
+fn distinct(labels: &[Text; 7]) -> bool {
+    labels
+        .iter()
+        .enumerate()
+        .all(|(i, label)| !labels[..i].contains(label))
+}
+
+fn weekday_labels(format: &CStr, shorten: bool) -> [Text; 7] {
     std::array::from_fn(|i| {
         let mut tm = zeroed_tm();
         tm.tm_wday = (i as c_int + 1) % 7;
-        let name = strftime(c"%a", &tm);
-        let Some(wide) = to_wide(&name) else {
+        let name = strftime(format, &tm);
+        // LC_CTYPE can treat each byte of an LC_TIME UTF-8 name as a character.
+        if let Ok(mut label) = std::str::from_utf8(&name) {
+            if shorten {
+                for (at, ch) in label.char_indices() {
+                    if label[..at + ch.len_utf8()].width() > 2 {
+                        label = &label[..at];
+                        break;
+                    }
+                }
+            }
             return Text {
-                width: name.len(),
-                bytes: name,
+                bytes: label.as_bytes().to_vec(),
+                width: label.width(),
             };
-        };
-        // The first two characters, or only one if they are wide.
-        let mut prefix = &wide[..wide.len().min(2)];
-        if display_width(prefix).is_some_and(|w| w > 2) {
-            prefix = &prefix[..1];
         }
-        let width = display_width(prefix).unwrap_or(prefix.len());
-        let mut bytes = vec![b' '; 2usize.saturating_sub(width)];
-        bytes.extend(to_multibyte(prefix).unwrap_or(name));
+        if let Some(wide) = to_wide(&name) {
+            let mut prefix = wide.as_slice();
+            while shorten && display_width(prefix).is_some_and(|w| w > 2) {
+                prefix = &prefix[..prefix.len() - 1];
+            }
+            if let Some(bytes) = to_multibyte(prefix) {
+                return Text {
+                    width: display_width(prefix).unwrap_or(bytes.len()),
+                    bytes,
+                };
+            }
+        }
         Text {
-            bytes,
-            width: width.max(2),
+            width: name.len(),
+            bytes: name,
         }
     })
 }
@@ -155,6 +200,16 @@ fn day_first() -> bool {
 
 /// Parse a full or abbreviated month name into 1 to 12.
 pub fn parse_month_name(s: &[u8]) -> Option<i32> {
+    if s.is_empty() {
+        return None;
+    }
+    for m in 1..=12 {
+        let mut tm = zeroed_tm();
+        tm.tm_mon = m - 1;
+        if month_name(m).bytes == s || strftime(c"%OB", &tm) == s {
+            return Some(m);
+        }
+    }
     let s = CString::new(s).ok()?;
     [c"%B", c"%b"].iter().find_map(|format| {
         let mut tm = zeroed_tm();

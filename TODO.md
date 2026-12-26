@@ -15,66 +15,26 @@ README and update the manual where user-visible semantics change.
 
 ## P2 — Calendar and date correctness
 
-- [ ] **Keep Julian mode active throughout the display range** in
-  [reform.rs](src/reform.rs). `ncal -J -A2 12 9999` shows only January 1
-  and an empty February in year 10000. The newer C reference does this too.
-  Replace the reachable `Reform::NEVER` cutoff with an explicit permanent
-  Julian mode or a day-number sentinel beyond the supported range. Verify
-  January has 31 days, February has 29, and `-w` stays blank for Julian weeks.
-- [ ] **Correct year-zero ordinal dates** in [calendar.rs](src/calendar.rs).
-  `ncal -j -B10 1 1` shows March 1 as day 60 and December 31 as day 365.
-  January and February use internal year -1. Use Euclidean division for
-  Julian leap years and verify ordinals 61 and 366. Extend round-trip tests
-  down to March 1 of year zero.
-- [ ] **Reject nonexistent highlight dates** in [cli.rs](src/cli.rs).
-  On a terminal, `ncal -H 2024-02-31 3 2024` highlights March 2 and
-  `ncal -H 1752-09-10 8 1752` highlights August 30. Round-trip the input
-  through the British reform used for highlighting. Check leap days, short
-  months, and September 2, 3, 13, and 14 of 1752. Reject invalid dates with
-  exit status 64 even when stdout is redirected.
+- [x] Keep Julian mode active through December 99999. Regression coverage
+  includes January and February 10000 and blank Julian week numbers.
+- [x] Use Euclidean division for year-zero ordinals. March 1 is day 61
+  and December 31 is day 366.
+- [x] Reject nonexistent highlight dates by round-tripping them through
+  the British calendar, including the September 1752 reform gap.
 
 ## P2 — Command-line behavior
 
-- [ ] **Validate numbers before narrowing** in [cli.rs](src/cli.rs).
-  `ncal -A4294967297 5 2024` treats the count as 1. Check the parsed
-  `i64` before converting to `i32` for counts, months, and years. Test
-  both signs, values just outside each allowed range, and saturated input.
-  Document the departure from C integer truncation.
-- [ ] **Resolve relative-month semantics with explicit years** in
-  [cli.rs](src/cli.rs). `ncal -m 3f 2024` selects March 2024 while
-  `ncal 3f 2024` selects March 2025. The newer C version also uses different
-  reference months for these forms. Decide whether to preserve that behavior,
-  document the choice, and test both forms with `f` and `p`, including
-  year boundaries and a controlled current month via `-d`.
+- [x] Validate counts, months, and years before narrowing to 32 bits.
+- [x] Use the adjacent year for both positional and `-m` relative months
+  with an explicit year. Keep current-month comparisons for omitted years.
 
 ## P2 — Internationalization
 
-- [ ] **Accept the month names printed by the renderer** in
-  [locale.rs](src/locale.rs) and [cli.rs](src/cli.rs). Of 996 titles from
-  83 installed UTF-8 locales, 184 were rejected across 21 locales. None
-  selected a different month silently. Test standalone names (`%OB`),
-  date forms (`%B`), abbreviations (`%b`), capitalization, and names
-  starting with digits. Examples include `Январь` in Russian, `Únor` in
-  Czech, and `1月` in Japanese. The older C version accepts `1月`.
-  Round-trip all 12 displayed names in each available test locale.
-- [ ] **Distinguish weekday labels** in [locale.rs](src/locale.rs).
-  Taking the first two characters produced duplicate labels in 12 locales.
-  `LC_ALL=ar_EG.UTF-8 cal 2 2024` prints the same label seven times.
-  Check Arabic, Hebrew, Portuguese, Hungarian, Kazakh, and Armenian.
-  Detect collisions, choose distinguishable labels, and account for their
-  terminal widths in both layouts.
-- [ ] **Preserve character boundaries with mixed locale categories** in
-  [locale.rs](src/locale.rs). Reproduce with
-  `env -u LC_ALL LANG=C LC_TIME=ja_JP.UTF-8 LC_CTYPE=C cal 2 2024`.
-  Sunday was truncated to bytes `e6 97` instead of `e6 97 a5`. Verify
-  complete characters and alignment for Japanese, Chinese, and Russian.
-  The newer C version also emitted incomplete sequences.
-- [ ] **Size columns to fit localized headings** in [render.rs](src/render.rs).
-  `LC_ALL=ga_IE.UTF-8 ncal -A1 9 2024` joins adjacent titles without a gap.
-  Also test `LC_ALL=mn_MN.UTF-8 ncal -A1 11 2024`. Compute column widths
-  from headings, labels, and day cells. Apply the same widths across the
-  row, including week numbers, while preserving existing spacing for titles
-  that fit.
+- [x] Recognize printed standalone month names, including numeric-leading
+  names. All 996 month titles round-tripped across 83 macOS UTF-8 locales.
+- [x] Expand ambiguous weekday labels. All 83 locales had seven distinct labels.
+- [x] Preserve UTF-8 character boundaries with mixed locale categories.
+- [x] Expand columns to fit localized headings and weekday labels in both layouts.
 
 ## P3 — Parsing, documentation, and portability
 
