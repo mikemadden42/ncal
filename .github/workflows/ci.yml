@@ -1,9 +1,23 @@
 name: CI
 
-on: [push, pull_request, workflow_dispatch]
+# Run once per change: pushes to main, plus pull requests. A bare `push`
+# trigger would also run every PR branch push a second time, doubling the
+# macOS jobs that count against the account's small hosted-macOS
+# concurrency limit (https://gh.io/job-concurrency-limits).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to the same PR or branch cancels the run it supersedes,
+# freeing its macOS runners.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   native:
